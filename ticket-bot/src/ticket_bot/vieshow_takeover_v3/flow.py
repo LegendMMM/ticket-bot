@@ -198,6 +198,42 @@ READ_PRIMARY_CONTINUE_BUTTON_JS = """
 """
 
 
+READ_NO_SEAT_OK_BUTTON_JS = """
+(() => {
+  const txt = (n) => String((n && (n.innerText || n.textContent || n.value)) || "").replace(/\\s+/g, " ").trim();
+  const vis = (n) => {
+    if (!n) return false;
+    const r = n.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    const s = window.getComputedStyle(n);
+    if (!s) return false;
+    return s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity || "1") >= 0.05;
+  };
+  const bodyText = txt(document.body);
+  const noSeat = /(\\u5ea7\\u4f4d\\u6578\\u4e0d\\u8db3|\\u53ef\\u9078\\u64c7\\u7684\\u5ea7\\u4f4d\\u6578\\u4e0d\\u8db3|\\u8acb\\u9078\\u64c7\\u5176\\u4ed6\\u5834\\u6b21|not enough seat|insufficient seat)/i.test(bodyText);
+  if (!noSeat) return null;
+
+  let best = null;
+  for (const n of document.querySelectorAll("button,a,input[type='button'],input[type='submit']")) {
+    if (!vis(n)) continue;
+    const t = txt(n);
+    if (!/(^ok$|\\u78ba\\u5b9a)/i.test(t)) continue;
+    const r = n.getBoundingClientRect();
+    const style = window.getComputedStyle(n);
+    const z = Number(style && style.zIndex ? style.zIndex : "0");
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const dist = Math.abs(cx - window.innerWidth / 2) + Math.abs(cy - window.innerHeight / 2);
+    const item = { x: cx, y: cy, z, dist };
+    if (!best || item.z > best.z || (item.z === best.z && item.dist < best.dist)) {
+      best = item;
+    }
+  }
+  return best;
+})()
+"""
+
+
 CLICK_PRIMARY_CONTINUE_JS = """
 (() => {
   const txt = (n) => String((n && (n.innerText || n.textContent || n.value)) || "").replace(/\\s+/g, " ").trim();
@@ -414,6 +450,14 @@ class VieShowTakeoverV3:
             return True
         except CDPError:
             return False
+
+    async def _click_no_seat_ok_if_present(self) -> bool:
+        payload = await self.cdp.evaluate(READ_NO_SEAT_OK_BUTTON_JS)
+        if isinstance(payload, dict) and "x" in payload and "y" in payload:
+            await self._move_and_click(float(payload["x"]), float(payload["y"]))
+            self._report("Detected no-seat popup, clicked OK.")
+            return True
+        return False
 
     async def _wait_for_sale_window(self) -> bool:
         if self._sale_time_dt is None:
@@ -635,7 +679,7 @@ class VieShowTakeoverV3:
 
     async def _run_state_machine(self) -> bool:
         while not self._stop_requested:
-            await self._wait_page_ready(timeout=1.5)
+            await self._wait_page_ready(timeout=1.0)
             info = await self._read_state()
             state = self._state_from_url(str(info.get("url") or ""), str(info.get("state") or "unknown"))
 
@@ -684,6 +728,10 @@ class VieShowTakeoverV3:
                 continue
 
             if state == "ticket_type":
+                if await self._click_no_seat_ok_if_present():
+                    await asyncio.sleep(0.02)
+                    continue
+
                 done = self._ticket_qty_ready
                 if not done:
                     done = await self._select_general_full_ticket_count()

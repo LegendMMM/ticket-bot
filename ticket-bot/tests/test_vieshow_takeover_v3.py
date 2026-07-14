@@ -250,6 +250,9 @@ async def test_run_state_machine_ticket_to_order_confirm(monkeypatch):
         events.append("primary_continue")
         return True
 
+    async def fake_click_no_seat_ok_if_present():
+        return False
+
     async def fake_close_dialog():
         return False
 
@@ -266,6 +269,7 @@ async def test_run_state_machine_ticket_to_order_confirm(monkeypatch):
     monkeypatch.setattr(bot, "_click_rules_continue", fake_click_rules_continue)
     monkeypatch.setattr(bot, "_select_general_full_ticket_count", fake_select_full_ticket_count)
     monkeypatch.setattr(bot, "_click_primary_continue", fake_click_primary_continue)
+    monkeypatch.setattr(bot, "_click_no_seat_ok_if_present", fake_click_no_seat_ok_if_present)
     monkeypatch.setattr(bot, "_close_dialog_if_present", fake_close_dialog)
     monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.flow.asyncio.sleep", fake_sleep)
 
@@ -298,6 +302,80 @@ async def test_click_primary_continue_uses_js_fallback(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_click_no_seat_ok_if_present(monkeypatch):
+    bot = _make_bot()
+    events: list[str] = []
+
+    async def fake_evaluate(expr: str):
+        if expr == flow_module.READ_NO_SEAT_OK_BUTTON_JS:
+            return {"x": 500, "y": 520}
+        return None
+
+    async def fake_move_and_click(x: float, y: float):
+        events.append(f"click:{x}:{y}")
+        return None
+
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+    monkeypatch.setattr(bot, "_move_and_click", fake_move_and_click)
+
+    result = await bot._click_no_seat_ok_if_present()
+    assert result is True
+    assert events == ["click:500.0:520.0"]
+
+
+@pytest.mark.asyncio
+async def test_ticket_type_handles_no_seat_popup_before_continue(monkeypatch):
+    bot = _make_bot()
+    states = iter(
+        [
+            {"state": "ticket_type", "url": "https://sales.vscinemas.com.tw/LiveTicketT2/?agree=on"},
+            {"state": "order_confirm", "url": "https://sales.vscinemas.com.tw/LiveTicketT2/Home/OrderConfirm"},
+        ]
+    )
+    events: list[str] = []
+
+    async def fake_wait_page_ready(timeout: float = 1.5):
+        events.append(f"ready:{timeout}")
+        return None
+
+    async def fake_read_state():
+        return next(states)
+
+    async def fake_click_no_seat_ok_if_present():
+        events.append("popup_ok")
+        return True
+
+    async def fake_select_full_ticket_count():
+        events.append("ticket_count")
+        return True
+
+    async def fake_click_primary_continue():
+        events.append("primary_continue")
+        return True
+
+    async def fake_close_dialog():
+        return False
+
+    async def fake_sleep(_value: float):
+        return None
+
+    monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
+    monkeypatch.setattr(bot, "_read_state", fake_read_state)
+    monkeypatch.setattr(bot, "_click_no_seat_ok_if_present", fake_click_no_seat_ok_if_present)
+    monkeypatch.setattr(bot, "_select_general_full_ticket_count", fake_select_full_ticket_count)
+    monkeypatch.setattr(bot, "_click_primary_continue", fake_click_primary_continue)
+    monkeypatch.setattr(bot, "_close_dialog_if_present", fake_close_dialog)
+    monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.flow.asyncio.sleep", fake_sleep)
+
+    result = await bot._run_state_machine()
+
+    assert result is True
+    assert "popup_ok" in events
+    assert "ticket_count" not in events
+    assert "primary_continue" not in events
+
+
+@pytest.mark.asyncio
 async def test_ticket_type_skips_reselect_when_ready(monkeypatch):
     bot = _make_bot()
     states = iter(
@@ -325,6 +403,9 @@ async def test_ticket_type_skips_reselect_when_ready(monkeypatch):
         events.append("primary_continue")
         return True
 
+    async def fake_click_no_seat_ok_if_present():
+        return False
+
     async def fake_close_dialog():
         return False
 
@@ -335,6 +416,7 @@ async def test_ticket_type_skips_reselect_when_ready(monkeypatch):
     monkeypatch.setattr(bot, "_read_state", fake_read_state)
     monkeypatch.setattr(bot, "_select_general_full_ticket_count", fake_select_full_ticket_count)
     monkeypatch.setattr(bot, "_click_primary_continue", fake_click_primary_continue)
+    monkeypatch.setattr(bot, "_click_no_seat_ok_if_present", fake_click_no_seat_ok_if_present)
     monkeypatch.setattr(bot, "_close_dialog_if_present", fake_close_dialog)
     monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.flow.asyncio.sleep", fake_sleep)
 

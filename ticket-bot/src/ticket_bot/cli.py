@@ -23,6 +23,11 @@ def _create_platform_bot(cfg, ev, session, use_api: bool = False):
 
         return VieShowBot(cfg, ev, session=session)
 
+    if ev.platform == "showtimes":
+        from ticket_bot.platforms.showtimes import ShowtimesBot
+
+        return ShowtimesBot(cfg, ev, session=session)
+
     if use_api:
         from ticket_bot.platforms.tixcraft_api import TixcraftApiBot
 
@@ -303,7 +308,7 @@ def list_games(ctx):
 
 
 @cli.command()
-@click.option("--platform", type=click.Choice(["auto", "tixcraft", "kktix", "vieshow"]), default="auto", help="登入平台")
+@click.option("--platform", type=click.Choice(["auto", "tixcraft", "kktix", "vieshow", "showtimes"]), default="auto", help="登入平台")
 @click.pass_context
 def login(ctx, platform):
     """開啟瀏覽器讓你手動登入票務網站（登入後按 Enter 關閉）"""
@@ -314,6 +319,7 @@ def login(ctx, platform):
     login_urls = {
         "kktix": "https://kktix.com/users/sign_in",
         "vieshow": "https://www.vscinemas.com.tw/",
+        "showtimes": "https://www.showtimes.com.tw/",
         "tixcraft": "https://tixcraft.com/login",
     }
     login_url = login_urls.get(target_platform, "https://tixcraft.com/login")
@@ -352,10 +358,10 @@ def login(ctx, platform):
 @click.option("--api", is_flag=True, help="使用獨立 API 高速結帳模式")
 @click.pass_context
 def run(ctx, event, date_kw, area_kw, ticket_count, dry_run, parallel, api):
-    """啟動搶票（支援 tixcraft / kktix / vieshow）"""
+    """啟動搶票（支援 tixcraft / kktix / vieshow / showtimes）"""
     cfg = load_config(ctx.obj["config_path"])
 
-    targets = [e for e in cfg.events if e.platform in {"tixcraft", "kktix", "vieshow"}]
+    targets = [e for e in cfg.events if e.platform in {"tixcraft", "kktix", "vieshow", "showtimes"}]
     if event:
         targets = [e for e in targets if event in e.name]
     if not targets:
@@ -422,7 +428,7 @@ def watch(ctx, event, date_kw, area_kw, ticket_count, interval, parallel):
     """釋票監測模式 — 持續刷新，有票自動搶"""
     cfg = load_config(ctx.obj["config_path"])
 
-    targets = [e for e in cfg.events if e.platform in {"tixcraft", "kktix", "vieshow"}]
+    targets = [e for e in cfg.events if e.platform in {"tixcraft", "kktix", "vieshow", "showtimes"}]
     if event:
         targets = [e for e in targets if event in e.name]
     if not targets:
@@ -837,6 +843,88 @@ def takeover(ctx, event, debug_port, page_url_substring, ticket_count, ticket_ty
 
     asyncio.run(_takeover())
 
+
+@cli.command(name="showtimes-takeover")
+@click.option("--event", help="Filter ShowTimes event by name keyword")
+@click.option("--debug-port", default=None, type=int, help="Chrome remote debugging port")
+@click.option("--page-url-substring", default=None, help="Target tab URL substring for CDP attach")
+@click.option("--count", "ticket_count", default=None, type=int, help="Ticket quantity override")
+@click.option(
+    "--ticket-type",
+    default=None,
+    type=click.Choice(["full", "student", "child", "senior", "love"]),
+    help="Ticket type override",
+)
+@click.option("--showtime", "showtime_keyword", default=None, help="Showtime keyword override, e.g. 19:00")
+@click.option("--manual-seat-selection/--auto-seat-selection", default=True, help="Wait for manual seat selection")
+@click.option("--skip-concessions/--no-skip-concessions", default=True, help="Skip concession page automatically")
+@click.pass_context
+def showtimes_takeover(
+    ctx,
+    event,
+    debug_port,
+    page_url_substring,
+    ticket_count,
+    ticket_type,
+    showtime_keyword,
+    manual_seat_selection,
+    skip_concessions,
+):
+    """ShowTimes CDP takeover flow (manual seat selection supported)."""
+    cfg = load_config(ctx.obj["config_path"])
+
+    targets = [e for e in cfg.events if e.platform == "showtimes"]
+    if event:
+        targets = [e for e in targets if event in e.name]
+    ev = targets[0] if targets else EventConfig(
+        name="ShowTimes Takeover",
+        platform="showtimes",
+        url="https://www.showtimes.com.tw/ticketing",
+        ticket_count=cfg.events[0].ticket_count if cfg.events else 2,
+    )
+
+    if ticket_count is not None:
+        ev.ticket_count = ticket_count
+    if ticket_type is not None:
+        cfg.showtimes.ticket_type = ticket_type
+    if showtime_keyword is not None:
+        cfg.showtimes.showtime_keyword = showtime_keyword
+        ev.date_keyword = showtime_keyword
+    cfg.showtimes.manual_seat_selection = bool(manual_seat_selection)
+    cfg.showtimes.skip_concessions = bool(skip_concessions)
+
+    takeover_cfg = cfg.showtimes.takeover
+    takeover_cfg.enabled = True
+    if debug_port is not None:
+        takeover_cfg.debug_port = debug_port
+        takeover_cfg.cdp_url = ""
+    if page_url_substring is not None:
+        takeover_cfg.page_url_substring = page_url_substring
+
+    cfg.showtimes.takeover = takeover_cfg
+    cfg.showtimes.takeover_mode = True
+    cfg.showtimes.attach_cdp_url = takeover_cfg.resolved_cdp_url()
+    cfg.showtimes.attach_page_url_substring = takeover_cfg.page_url_substring
+    cfg.browser.takeover_from_current_page = True
+    cfg.browser.attach_cdp_url = takeover_cfg.resolved_cdp_url()
+    cfg.browser.attach_page_url_substring = takeover_cfg.page_url_substring
+
+    session = cfg.sessions[0] if cfg.sessions else SessionConfig()
+
+    async def _takeover():
+        from ticket_bot.platforms.showtimes import ShowtimesBot
+
+        bot = ShowtimesBot(cfg, ev, session=session)
+        try:
+            success = await bot.run()
+            if success:
+                click.echo("ShowTimes takeover reached confirm order page.")
+            else:
+                click.echo("ShowTimes takeover did not reach confirm order page.")
+        finally:
+            await bot.close()
+
+    asyncio.run(_takeover())
 
 @cli.command()
 @click.option("--dir", "collect_dir", default="", help="驗證碼收集目錄（預設從 config 讀取）")

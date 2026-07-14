@@ -82,3 +82,23 @@ gemma:
 #   - name: "帳號B"
 #     user_data_dir: "./chrome_profile_b"
 #     proxy_server: ""
+
+# ShowTimes takeover example
+# events:
+#   - name: "ShowTimes Demo"
+#     platform: showtimes
+#     url: "https://www.showtimes.com.tw/ticketing"
+#     ticket_count: 2
+#     date_keyword: "19:00"
+#     sale_time: ""
+
+showtimes:
+  showtime_keyword: ""             # e.g. "19:00"
+  ticket_type: "full"              # full / student / child / senior / love
+  manual_seat_selection: true      # true = wait for user to pick seats manually
+  skip_concessions: true           # true = click next on concession page
+  takeover:
+    enabled: false
+    debug_port: 9222
+    cdp_url: ""
+    page_url_substring: "showtimes.com.tw/ticketing"

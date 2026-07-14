@@ -135,6 +135,22 @@ class VieShowConfig:
 
 
 @dataclass
+class ShowtimesConfig:
+    """ShowTimes 取票流程設定。"""
+
+    showtime_keyword: str = ""
+    ticket_type: str = "full"  # full / student / child / senior / love
+    manual_seat_selection: bool = True
+    skip_concessions: bool = True
+    takeover: TakeoverConfig = field(
+        default_factory=lambda: TakeoverConfig(page_url_substring="showtimes.com.tw/ticketing")
+    )
+    takeover_mode: bool = False
+    attach_cdp_url: str = ""
+    attach_page_url_substring: str = "showtimes.com.tw/ticketing"
+
+
+@dataclass
 class DeploymentConfig:
     profile: str = ""
 
@@ -157,6 +173,7 @@ class AppConfig:
     captcha: CaptchaConfig = field(default_factory=CaptchaConfig)
     kktix: KKTIXAutofillConfig = field(default_factory=KKTIXAutofillConfig)
     vieshow: VieShowConfig = field(default_factory=VieShowConfig)
+    showtimes: ShowtimesConfig = field(default_factory=ShowtimesConfig)
     notifications: NotificationConfig = field(default_factory=NotificationConfig)
     proxy: ProxyConfig = field(default_factory=ProxyConfig)
     trace: TraceConfig = field(default_factory=TraceConfig)
@@ -398,6 +415,40 @@ def load_config(config_path: str = "config.yaml", env_path: str = ".env") -> App
     )
     vieshow = VieShowConfig(**vieshow_raw)
 
+    # 解析 ShowTimes 設定
+    showtimes_raw = raw.get("showtimes", {}).copy()
+    showtimes_takeover_raw = showtimes_raw.pop("takeover", {}) or {}
+    showtimes_legacy_takeover_enabled = bool(
+        showtimes_takeover_raw.get("enabled")
+        or showtimes_raw.get("takeover_mode")
+    )
+    if "enabled" not in showtimes_takeover_raw:
+        showtimes_takeover_raw["enabled"] = showtimes_legacy_takeover_enabled
+    if not showtimes_takeover_raw.get("cdp_url"):
+        showtimes_takeover_raw["cdp_url"] = (
+            showtimes_raw.get("attach_cdp_url")
+            or browser.attach_cdp_url
+            or ""
+        )
+    if not showtimes_takeover_raw.get("page_url_substring"):
+        showtimes_takeover_raw["page_url_substring"] = (
+            showtimes_raw.get("attach_page_url_substring")
+            or browser.attach_page_url_substring
+            or "showtimes.com.tw/ticketing"
+        )
+    showtimes_takeover = TakeoverConfig(**showtimes_takeover_raw)
+    showtimes_raw["takeover"] = showtimes_takeover
+    showtimes_raw["takeover_mode"] = bool(showtimes_raw.get("takeover_mode") or showtimes_takeover.enabled)
+    showtimes_raw["attach_cdp_url"] = (
+        showtimes_raw.get("attach_cdp_url")
+        or showtimes_takeover.resolved_cdp_url()
+    )
+    showtimes_raw["attach_page_url_substring"] = (
+        showtimes_raw.get("attach_page_url_substring")
+        or showtimes_takeover.page_url_substring
+    )
+    showtimes = ShowtimesConfig(**showtimes_raw)
+
     # 解析 notifications（合併 .env 機密）
     notif_raw = _deep_merge(profile_preset.get("notifications", {}), raw.get("notifications", {}))
     tg_raw = notif_raw.get("telegram", {})
@@ -461,6 +512,7 @@ def load_config(config_path: str = "config.yaml", env_path: str = ".env") -> App
         captcha=captcha,
         kktix=kktix,
         vieshow=vieshow,
+        showtimes=showtimes,
         notifications=notifications,
         proxy=proxy,
         trace=trace,

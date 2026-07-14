@@ -376,3 +376,37 @@ def test_load_config_vieshow_takeover_legacy_aliases(tmp_path):
     assert cfg.vieshow.takeover.cdp_url == "http://127.0.0.1:9444"
     assert cfg.vieshow.takeover.page_url_substring == "ticketing"
     assert cfg.vieshow.attach_page_url_substring == "ticketing"
+
+
+def test_load_config_showtimes_takeover_nested(tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        textwrap.dedent(
+            """\
+            events: []
+            showtimes:
+              showtime_keyword: "19:00"
+              ticket_type: "student"
+              manual_seat_selection: true
+              skip_concessions: false
+              takeover:
+                enabled: true
+                debug_port: 9555
+                page_url_substring: "showtimes.com.tw/ticketing/cart"
+            """
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+
+    cfg = load_config(str(tmp_path / "config.yaml"), str(tmp_path / ".env"))
+
+    assert cfg.showtimes.showtime_keyword == "19:00"
+    assert cfg.showtimes.ticket_type == "student"
+    assert cfg.showtimes.manual_seat_selection is True
+    assert cfg.showtimes.skip_concessions is False
+    assert cfg.showtimes.takeover.enabled is True
+    assert cfg.showtimes.takeover.debug_port == 9555
+    assert cfg.showtimes.takeover.page_url_substring == "showtimes.com.tw/ticketing/cart"
+    assert cfg.showtimes.takeover.resolved_cdp_url() == "http://127.0.0.1:9555"
+    assert cfg.showtimes.takeover_mode is True
+    assert cfg.showtimes.attach_cdp_url == "http://127.0.0.1:9555"
