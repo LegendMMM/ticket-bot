@@ -638,7 +638,10 @@ class VieShowTakeoverV3:
                 score -= 14
             if bool(item.get("visible")):
                 score += 2
-            score -= int(item.get("domIndex") or 0)
+            # Promotional bundles can add many selects before the regular-ticket
+            # accordion. Keep a small tie-break preference for earlier controls
+            # without making a valid full-ticket select score below threshold.
+            score -= min(int(item.get("domIndex") or 0), 3)
             if score > best_score:
                 best_score = score
                 target = item
