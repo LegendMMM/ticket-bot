@@ -69,6 +69,26 @@ def test_state_from_url_maps_booking_unknown_to_booking_option():
     assert state == "booking_option"
 
 
+def test_state_from_url_maps_production_vieshowticket_paths():
+    # Regression: ISSUE-001 - production uses VieShowTicketT2, not LiveTicketT2.
+    # Found by /qa on 2026-07-15.
+    # Report: .gstack/qa-reports/qa-report-vieshow-2026-07-15.md
+    bot = _make_bot()
+
+    assert bot._state_from_url(
+        "https://sales.vscinemas.com.tw/VieShowTicketT2/?agree=on&cinemacode=1",
+        "seat_selection",
+    ) == "ticket_type"
+    assert bot._state_from_url(
+        "https://sales.vscinemas.com.tw/VieShowTicketT2/Home/SelectSeats",
+        "ticket_type",
+    ) == "seat_selection"
+    assert bot._state_from_url(
+        "https://sales.vscinemas.com.tw/VieShowTicketT2/Home/OrderConfirm",
+        "ticket_type",
+    ) == "order_confirm"
+
+
 @pytest.mark.asyncio
 async def test_booking_option_branch_forces_rules_flow_when_checkbox_present(monkeypatch):
     bot = _make_bot()
