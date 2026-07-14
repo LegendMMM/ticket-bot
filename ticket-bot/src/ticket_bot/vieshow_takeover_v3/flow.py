@@ -18,9 +18,9 @@ READ_PAGE_STATE_JS = """
   const txt = String((document.body && (document.body.innerText || document.body.textContent)) || "").replace(/\\s+/g, " ").trim();
   const url = String(location.href || "");
   let state = "unknown";
-  if (/\\/LiveTicketT2\\/Home\\/OrderConfirm/i.test(url) || /(OrderConfirm|\\u8acb\\u9078\\u64c7\\u4ed8\\u6b3e\\u65b9\\u5f0f)/i.test(txt)) state = "order_confirm";
-  else if (/\\/LiveTicketT2\\/Home\\/SelectSeats/i.test(url) || /(screen|seat|\\u9078\\u64c7\\u5ea7\\u4f4d)/i.test(txt)) state = "seat_selection";
-  else if (/\\/LiveTicketT2\\//i.test(url) || /(ticket|\\u4e00\\u822c\\u7968\\u7a2e|\\u5168\\u7968)/i.test(txt)) state = "ticket_type";
+  if (/\\/(?:VieShow|Live)TicketT2\\/Home\\/OrderConfirm/i.test(url) || /(OrderConfirm|\\u8acb\\u9078\\u64c7\\u4ed8\\u6b3e\\u65b9\\u5f0f)/i.test(txt)) state = "order_confirm";
+  else if (/\\/(?:VieShow|Live)TicketT2\\/Home\\/SelectSeats/i.test(url) || /(screen|seat|\\u9078\\u64c7\\u5ea7\\u4f4d)/i.test(txt)) state = "seat_selection";
+  else if (/\\/(?:VieShow|Live)TicketT2\\//i.test(url) || /(ticket|\\u4e00\\u822c\\u7968\\u7a2e|\\u5168\\u7968)/i.test(txt)) state = "ticket_type";
   else if (/\\/vsTicketing\\/ticketing\\/booking\\.aspx/i.test(url)) {
     const hasRules = /(\\u8a02\\u7968\\u53ca\\u53d6\\u7968\\u898f\\u5b9a|\\u9000\\u63db\\u7968\\u898f\\u5b9a)/.test(txt) ||
       !!document.querySelector("input[type='checkbox']");
@@ -349,11 +349,11 @@ class VieShowTakeoverV3:
             return "ticket_showtime"
         if "/vsticketing/ticketing/booking.aspx" in lower:
             return js_state if js_state in {"booking_rules", "booking_option"} else "booking_option"
-        if "/livetickett2/home/selectseats" in lower:
+        if "/vieshowtickett2/home/selectseats" in lower or "/livetickett2/home/selectseats" in lower:
             return "seat_selection"
-        if "/livetickett2/home/orderconfirm" in lower:
+        if "/vieshowtickett2/home/orderconfirm" in lower or "/livetickett2/home/orderconfirm" in lower:
             return "order_confirm"
-        if "/livetickett2/" in lower:
+        if "/vieshowtickett2/" in lower or "/livetickett2/" in lower:
             return "ticket_type"
         return js_state or "unknown"
 
