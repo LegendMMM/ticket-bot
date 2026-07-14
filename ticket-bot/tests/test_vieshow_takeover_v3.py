@@ -218,6 +218,63 @@ async def test_select_general_full_ticket_count_prefers_full_in_general(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_select_general_full_ticket_count_handles_promotional_selects_before_full_ticket(monkeypatch):
+    # Regression: ISSUE-002 - production can put 20+ promotional selects before full ticket.
+    # Found by /qa on 2026-07-15.
+    # Report: .gstack/qa-reports/qa-report-vieshow-2026-07-15.md
+    bot = _make_bot()
+    bot.event.ticket_count = 1
+    calls: list[str] = []
+
+    promotional = [
+        {
+            "domIndex": index,
+            "rowText": f"優惠套票 {index}",
+            "label": f"優惠套票 {index}",
+            "visible": True,
+            "selectedIndex": 0,
+            "options": [
+                {"index": 0, "text": "0", "value": "0"},
+                {"index": 1, "text": "1", "value": "1"},
+            ],
+        }
+        for index in range(20)
+    ]
+    full_ticket = {
+        "domIndex": 20,
+        "rowText": "全票 $300",
+        "label": "全票 $300",
+        "visible": False,
+        "selectedIndex": 0,
+        "options": [
+            {"index": 0, "text": "0", "value": "0"},
+            {"index": 1, "text": "1", "value": "1"},
+        ],
+    }
+
+    async def fake_click_button(_include_keywords, **_kwargs):
+        return True
+
+    async def fake_evaluate(expr: str):
+        if "document.querySelectorAll(\"select\")" in expr:
+            return [*promotional, full_ticket]
+        return False
+
+    async def fake_set_select_index(dom_index: int, target_index: int):
+        calls.append(f"set:{dom_index}:{target_index}")
+        return True
+
+    monkeypatch.setattr(bot, "_click_button", fake_click_button)
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+    monkeypatch.setattr(bot, "_set_select_index", fake_set_select_index)
+
+    result = await bot._select_general_full_ticket_count()
+
+    assert result is True
+    assert calls == ["set:20:1"]
+
+
+@pytest.mark.asyncio
 async def test_run_state_machine_ticket_to_order_confirm(monkeypatch):
     bot = _make_bot()
     states = iter(
