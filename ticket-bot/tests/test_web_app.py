@@ -252,6 +252,70 @@ def test_api_configure_discord_rejects_non_discord_url():
     assert response.status_code == 400
 
 
+def test_discord_configured_after_start_is_used_for_success_notification(monkeypatch):
+    notifications = []
+    worker_targets = []
+
+    async def fake_send_discord(**kwargs):
+        notifications.append(kwargs)
+        return True
+
+    class DummyTakeoverV3:
+        def __init__(self, cfg, event, session=None):
+            self._status_callback = None
+
+        def set_status_callback(self, callback):
+            self._status_callback = callback
+
+        async def run(self):
+            return True
+
+        async def close(self):
+            return None
+
+    class DeferredThread:
+        def __init__(self, target=None, daemon=None):
+            worker_targets.append(target)
+
+        def start(self):
+            return None
+
+    monkeypatch.setattr(web_app, "load_config", lambda path: AppConfig())
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda port: True)
+    monkeypatch.setattr(web_app.threading, "Thread", DeferredThread)
+    monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
+    monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.VieShowTakeoverV3", DummyTakeoverV3)
+
+    app = web_app.create_app("config.yaml")
+    client = app.test_client()
+
+    started = client.post(
+        "/api/start",
+        json={
+            "mode": "takeover",
+            "takeover": True,
+            "takeover_config": {"enabled": True, "debug_port": 9222},
+            "movie_keyword": "Late webhook test",
+            "selected_showtime_value": "14:30",
+            "ticket_count": 2,
+        },
+    )
+    assert started.status_code == 200
+
+    configured = client.post(
+        "/api/notifications/discord",
+        json={"webhook_url": "https://discord.com/api/webhooks/late"},
+    )
+    assert configured.status_code == 200
+    assert len(notifications) == 1
+
+    worker_targets[0]()
+
+    assert len(notifications) == 2
+    assert notifications[1]["event_name"] == "Late webhook test"
+    assert app.bot_state["discord_notification_sent"] is True
+
+
 def test_api_launch_handoff_browser_ready(monkeypatch):
     monkeypatch.setattr(web_app, "_is_local_port_open", lambda port: True)
 

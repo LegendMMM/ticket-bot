@@ -502,11 +502,14 @@ def create_app(config_path: str = "config.yaml") -> Flask:
                 if app.bot_state["status"] != "stopped":
                     app.bot_state["status"] = "success" if success else "error"
                     _add_log("Finished successfully" if success else "Finished without success")
-                    if success and discord_webhook_url:
+                    active_discord_webhook_url = str(
+                        app.bot_state["discord_webhook_url"] or discord_webhook_url
+                    ).strip()
+                    if success and active_discord_webhook_url:
                         try:
                             notified = loop.run_until_complete(
                                 send_discord(
-                                    webhook_url=discord_webhook_url,
+                                    webhook_url=active_discord_webhook_url,
                                     event_name=event.name,
                                     url=event.url,
                                     status=(
