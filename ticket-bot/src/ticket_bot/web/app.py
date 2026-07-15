@@ -41,6 +41,23 @@ def _is_discord_webhook_url(value: str) -> bool:
     )
 
 
+def _persist_discord_webhook_url(webhook_url: str, env_path: Path) -> None:
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+    replacement = f"DISCORD_WEBHOOK_URL={webhook_url}"
+    updated: list[str] = []
+    replaced = False
+    for line in lines:
+        if line.strip().startswith("DISCORD_WEBHOOK_URL="):
+            if not replaced:
+                updated.append(replacement)
+                replaced = True
+            continue
+        updated.append(line)
+    if not replaced:
+        updated.append(replacement)
+    env_path.write_text("\n".join(updated) + "\n", encoding="utf-8")
+
+
 def _parse_int(value: object, default: int) -> int:
     try:
         return int(value)
@@ -241,6 +258,7 @@ def create_app(config_path: str = "config.yaml") -> Flask:
     template_dir = Path(__file__).parent / "templates"
     app = Flask(__name__, template_folder=str(template_dir))
     app.config["TICKET_BOT_CONFIG_PATH"] = config_path
+    app.config["TICKET_BOT_ENV_PATH"] = str(Path(config_path).with_name(".env"))
 
     app.bot_state = {
         "running": False,
@@ -314,8 +332,16 @@ def create_app(config_path: str = "config.yaml") -> Flask:
             return jsonify({"error": "Discord rejected the webhook test"}), 502
 
         app.bot_state["discord_webhook_url"] = webhook_url
+        try:
+            _persist_discord_webhook_url(
+                webhook_url,
+                Path(app.config["TICKET_BOT_ENV_PATH"]),
+            )
+        except OSError as exc:
+            logger.exception("Failed to persist Discord webhook")
+            return jsonify({"error": f"Discord test passed but saving failed: {exc}"}), 500
         _add_log("Discord monitoring configured; test notification sent.")
-        return jsonify({"status": "configured", "test_sent": True})
+        return jsonify({"status": "configured", "test_sent": True, "persistent": True})
 
     @app.route("/api/launch-handoff-browser", methods=["POST"])
     def api_launch_handoff_browser():
@@ -369,6 +395,7 @@ def create_app(config_path: str = "config.yaml") -> Flask:
             data.get("discord_webhook_url")
             or app.bot_state["discord_webhook_url"]
             or cfg.notifications.discord.webhook_url
+            or os.getenv("DISCORD_WEBHOOK_URL", "")
             or ""
         ).strip()
         if discord_webhook_url and not _is_discord_webhook_url(discord_webhook_url):

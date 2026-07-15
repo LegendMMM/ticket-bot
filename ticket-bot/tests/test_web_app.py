@@ -224,6 +224,7 @@ def test_api_configure_discord_sends_test_without_exposing_url(monkeypatch):
         return True
 
     monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
+    monkeypatch.setattr(web_app, "_persist_discord_webhook_url", lambda *args: None)
     app = web_app.create_app("config.yaml")
     client = app.test_client()
 
@@ -233,7 +234,7 @@ def test_api_configure_discord_sends_test_without_exposing_url(monkeypatch):
     )
 
     assert response.status_code == 200
-    assert response.get_json() == {"status": "configured", "test_sent": True}
+    assert response.get_json() == {"status": "configured", "test_sent": True, "persistent": True}
     assert len(calls) == 1
     status = client.get("/api/status").get_json()
     assert status["discord_configured"] is True
@@ -284,6 +285,7 @@ def test_discord_configured_after_start_is_used_for_success_notification(monkeyp
     monkeypatch.setattr(web_app, "_is_local_port_open", lambda port: True)
     monkeypatch.setattr(web_app.threading, "Thread", DeferredThread)
     monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
+    monkeypatch.setattr(web_app, "_persist_discord_webhook_url", lambda *args: None)
     monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.VieShowTakeoverV3", DummyTakeoverV3)
 
     app = web_app.create_app("config.yaml")
@@ -314,6 +316,20 @@ def test_discord_configured_after_start_is_used_for_success_notification(monkeyp
     assert len(notifications) == 2
     assert notifications[1]["event_name"] == "Late webhook test"
     assert app.bot_state["discord_notification_sent"] is True
+
+
+def test_persist_discord_webhook_replaces_existing_value(tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text("OTHER=value\nDISCORD_WEBHOOK_URL=old\n", encoding="utf-8")
+
+    web_app._persist_discord_webhook_url(
+        "https://discord.com/api/webhooks/new",
+        env_path,
+    )
+
+    assert env_path.read_text(encoding="utf-8") == (
+        "OTHER=value\nDISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/new\n"
+    )
 
 
 def test_api_launch_handoff_browser_ready(monkeypatch):
