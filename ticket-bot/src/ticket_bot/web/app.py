@@ -24,8 +24,21 @@ from ticket_bot.config import (
     load_config,
 )
 from ticket_bot.platforms.vieshow_parser import THEATER_CODES
+from ticket_bot.notifications.discord import send_discord
 
 logger = logging.getLogger(__name__)
+
+
+def _is_discord_webhook_url(value: str) -> bool:
+    normalized = value.strip().lower()
+    return normalized.startswith(
+        (
+            "https://discord.com/api/webhooks/",
+            "https://discordapp.com/api/webhooks/",
+            "https://canary.discord.com/api/webhooks/",
+            "https://ptb.discord.com/api/webhooks/",
+        )
+    )
 
 
 def _parse_int(value: object, default: int) -> int:
@@ -234,6 +247,8 @@ def create_app(config_path: str = "config.yaml") -> Flask:
         "mode": "",
         "status": "idle",
         "logs": deque(maxlen=200),
+        "discord_webhook_url": os.getenv("DISCORD_WEBHOOK_URL", "").strip(),
+        "discord_notification_sent": False,
     }
     app.bot_thread: threading.Thread | None = None
     app.bot_instance = None
@@ -269,8 +284,38 @@ def create_app(config_path: str = "config.yaml") -> Flask:
                 "mode": app.bot_state["mode"],
                 "status": app.bot_state["status"],
                 "logs": list(app.bot_state["logs"]),
+                "discord_configured": bool(app.bot_state["discord_webhook_url"]),
+                "discord_notification_sent": app.bot_state["discord_notification_sent"],
             }
         )
+
+    @app.route("/api/notifications/discord", methods=["POST"])
+    def api_configure_discord():
+        data = request.get_json(silent=True) or {}
+        webhook_url = str(data.get("webhook_url", "")).strip()
+        if not _is_discord_webhook_url(webhook_url):
+            return jsonify({"error": "Please enter a valid Discord webhook URL"}), 400
+
+        try:
+            sent = asyncio.run(
+                send_discord(
+                    webhook_url=webhook_url,
+                    event_name="VieShow seat monitor",
+                    url="http://127.0.0.1:5000",
+                    status="Discord monitoring is ready",
+                    platform="vieshow",
+                )
+            )
+        except Exception as exc:
+            logger.exception("Discord webhook test failed")
+            return jsonify({"error": f"Discord test failed: {exc}"}), 502
+
+        if not sent:
+            return jsonify({"error": "Discord rejected the webhook test"}), 502
+
+        app.bot_state["discord_webhook_url"] = webhook_url
+        _add_log("Discord monitoring configured; test notification sent.")
+        return jsonify({"status": "configured", "test_sent": True})
 
     @app.route("/api/launch-handoff-browser", methods=["POST"])
     def api_launch_handoff_browser():
@@ -319,6 +364,15 @@ def create_app(config_path: str = "config.yaml") -> Flask:
 
         data = request.get_json(silent=True) or {}
         cfg = _load_config()
+
+        discord_webhook_url = str(
+            data.get("discord_webhook_url")
+            or app.bot_state["discord_webhook_url"]
+            or cfg.notifications.discord.webhook_url
+            or ""
+        ).strip()
+        if discord_webhook_url and not _is_discord_webhook_url(discord_webhook_url):
+            return jsonify({"error": "Please enter a valid Discord webhook URL"}), 400
 
         theater_code = str(data.get("theater_code", "")).strip()
         theater_keyword = str(data.get("theater_keyword", "")).strip()
@@ -405,6 +459,8 @@ def create_app(config_path: str = "config.yaml") -> Flask:
         app.bot_state["running"] = True
         app.bot_state["mode"] = "takeover" if takeover["enabled"] else mode
         app.bot_state["status"] = "running"
+        app.bot_state["discord_webhook_url"] = discord_webhook_url
+        app.bot_state["discord_notification_sent"] = False
 
         _add_log(f"Starting mode: {app.bot_state['mode']}")
         if takeover["enabled"]:
@@ -446,6 +502,29 @@ def create_app(config_path: str = "config.yaml") -> Flask:
                 if app.bot_state["status"] != "stopped":
                     app.bot_state["status"] = "success" if success else "error"
                     _add_log("Finished successfully" if success else "Finished without success")
+                    if success and discord_webhook_url:
+                        try:
+                            notified = loop.run_until_complete(
+                                send_discord(
+                                    webhook_url=discord_webhook_url,
+                                    event_name=event.name,
+                                    url=event.url,
+                                    status=(
+                                        f"Seat available: {selected_showtime_value or showtime_keyword}, "
+                                        f"{ticket_count} ticket(s); reached order confirmation"
+                                    ),
+                                    platform="vieshow",
+                                )
+                            )
+                            app.bot_state["discord_notification_sent"] = notified
+                            _add_log(
+                                "Discord seat notification sent."
+                                if notified
+                                else "Discord seat notification was rejected."
+                            )
+                        except Exception as notify_exc:
+                            _add_log(f"Discord seat notification failed: {notify_exc}")
+                            logger.exception("Discord seat notification failed")
             except Exception as exc:
                 if app.bot_state["status"] != "stopped":
                     app.bot_state["status"] = "error"

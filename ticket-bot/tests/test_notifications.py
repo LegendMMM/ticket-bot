@@ -49,6 +49,30 @@ async def test_discord_success(httpx_mock):
 
 
 @pytest.mark.asyncio
+async def test_discord_returns_true_for_success(httpx_mock):
+    httpx_mock.add_response(url="https://discord.com/api/webhooks/result", status_code=204)
+
+    sent = await send_discord(
+        webhook_url="https://discord.com/api/webhooks/result",
+        event_name="VieShow monitor",
+    )
+
+    assert sent is True
+
+
+@pytest.mark.asyncio
+async def test_discord_returns_false_for_failure(httpx_mock):
+    httpx_mock.add_response(url="https://discord.com/api/webhooks/result", status_code=500)
+
+    sent = await send_discord(
+        webhook_url="https://discord.com/api/webhooks/result",
+        event_name="VieShow monitor",
+    )
+
+    assert sent is False
+
+
+@pytest.mark.asyncio
 async def test_discord_embed_fields(httpx_mock):
     """Discord embed 包含正確欄位"""
     requests = []

@@ -73,6 +73,15 @@
         </div>
         <div class="field"><label for="ishow_password">iShow 密碼</label><input id="ishow_password" type="password" placeholder="需要自動登入時填寫"></div>
 
+        <div class="field">
+          <label for="discord_webhook_url">Discord Webhook URL</label>
+          <div class="takeover-row">
+            <input id="discord_webhook_url" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/...">
+            <button type="button" class="muted" id="btn-discord" onclick="configureDiscord()">Save &amp; test</button>
+          </div>
+          <div class="hint">A test message is sent when saved. The seat alert is sent once, only after OrderConfirm is reached.</div>
+        </div>
+
         <div class="actions">
           <button type="button" class="secondary" id="btn-launch-handoff" onclick="launchHandoffBrowser()">開啟 Chrome</button>
           <button type="button" class="primary" id="btn-takeover" onclick="startBot('takeover', true)">開始接手</button>
@@ -242,8 +251,30 @@
         seat_preference: document.getElementById("seat_preference").value.trim(),
         ishow_email: document.getElementById("ishow_email").value.trim(),
         ishow_password: document.getElementById("ishow_password").value,
+        discord_webhook_url: document.getElementById("discord_webhook_url").value.trim(),
         watch_interval: document.getElementById("watch_interval").value,
       };
+    }
+
+    async function configureDiscord() {
+      const button = document.getElementById("btn-discord");
+      const webhookUrl = document.getElementById("discord_webhook_url").value.trim();
+      button.disabled = true;
+      try {
+        const res = await fetch("/api/notifications/discord", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ webhook_url: webhookUrl }),
+        });
+        const result = await res.json();
+        if (!res.ok) {
+          alert(result.error || "Discord setup failed");
+          return;
+        }
+        alert("Discord test notification sent. Monitoring is enabled.");
+      } finally {
+        button.disabled = false;
+      }
     }
 
     async function launchHandoffBrowser() {

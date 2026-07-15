@@ -124,7 +124,11 @@ def test_api_start_rejects_missing_takeover_listener(monkeypatch):
 
 
 def test_api_start_applies_takeover_settings(monkeypatch):
-    captured = {}
+    captured = {"notifications": []}
+
+    async def fake_send_discord(**kwargs):
+        captured["notifications"].append(kwargs)
+        return True
 
     class DummyTakeoverV3:
         def __init__(self, cfg, event, session=None):
@@ -159,6 +163,7 @@ def test_api_start_applies_takeover_settings(monkeypatch):
     monkeypatch.setattr(web_app, "load_config", lambda path: AppConfig())
     monkeypatch.setattr(web_app, "_is_local_port_open", lambda port: True)
     monkeypatch.setattr(web_app.threading, "Thread", ImmediateThread)
+    monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
     monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.VieShowTakeoverV3", DummyTakeoverV3)
 
     app = web_app.create_app("config.yaml")
@@ -183,6 +188,7 @@ def test_api_start_applies_takeover_settings(monkeypatch):
             "ticket_count": 2,
             "ticket_type": "full",
             "seat_preference": "center",
+            "discord_webhook_url": "https://discord.com/api/webhooks/test",
         },
     )
 
@@ -203,6 +209,47 @@ def test_api_start_applies_takeover_settings(monkeypatch):
     assert captured["event"].presale_code == "0"
     assert captured["event"].date_keyword == "16:40"
     assert captured["session"].name == "web-ui"
+    assert len(captured["notifications"]) == 1
+    assert captured["notifications"][0]["platform"] == "vieshow"
+    status = client.get("/api/status").get_json()
+    assert status["discord_configured"] is True
+    assert status["discord_notification_sent"] is True
+
+
+def test_api_configure_discord_sends_test_without_exposing_url(monkeypatch):
+    calls = []
+
+    async def fake_send_discord(**kwargs):
+        calls.append(kwargs)
+        return True
+
+    monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
+    app = web_app.create_app("config.yaml")
+    client = app.test_client()
+
+    response = client.post(
+        "/api/notifications/discord",
+        json={"webhook_url": "https://discord.com/api/webhooks/test"},
+    )
+
+    assert response.status_code == 200
+    assert response.get_json() == {"status": "configured", "test_sent": True}
+    assert len(calls) == 1
+    status = client.get("/api/status").get_json()
+    assert status["discord_configured"] is True
+    assert "webhook_url" not in status
+
+
+def test_api_configure_discord_rejects_non_discord_url():
+    app = web_app.create_app("config.yaml")
+    client = app.test_client()
+
+    response = client.post(
+        "/api/notifications/discord",
+        json={"webhook_url": "https://example.com/hook"},
+    )
+
+    assert response.status_code == 400
 
 
 def test_api_launch_handoff_browser_ready(monkeypatch):

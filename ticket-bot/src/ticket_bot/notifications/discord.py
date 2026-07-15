@@ -15,7 +15,7 @@ async def send_discord(
     url: str = "",
     status: str = "搶票成功",
     platform: str = "tixcraft",
-) -> None:
+) -> bool:
     """發送 Discord Rich Embed 通知"""
     color = 0x00C851 if status == "搶票成功" else 0x03B2F8
 
@@ -44,5 +44,7 @@ async def send_discord(
         resp = await client.post(webhook_url, json=payload, timeout=10)
         if resp.status_code in (200, 204):
             logger.info("Discord 通知已發送")
+            return True
         else:
             logger.error("Discord 發送失敗: %s %s", resp.status_code, resp.text)
+            return False
