@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from ticket_bot.config import AppConfig, EventConfig, SessionConfig
+from ticket_bot.browser.cdp_takeover import CDPError
 import ticket_bot.vieshow_takeover_v3.flow as flow_module
 from ticket_bot.vieshow_takeover_v3.flow import VieShowTakeoverV3, read_showtime_options
 
@@ -398,6 +399,190 @@ async def test_click_no_seat_ok_if_present(monkeypatch):
     result = await bot._click_no_seat_ok_if_present()
     assert result is True
     assert events == ["click:500.0:520.0"]
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        r"\u5ea7\u4f4d\u5df2\u6eff",  # 座位已滿
+        r"\u5df2\u6eff\u5ea7",  # 已滿座
+        "sold out",
+    ],
+)
+def test_no_seat_popup_recognizes_sold_out_copy(marker: str):
+    assert marker in flow_module.READ_NO_SEAT_OK_BUTTON_JS
+
+
+@pytest.mark.asyncio
+async def test_run_reloads_and_retries_after_cdp_timeout(monkeypatch):
+    bot = _make_bot()
+    events: list[str] = []
+    attempts = 0
+
+    class Target:
+        url = "https://www.vscinemas.com.tw/vsTicketing/ticketing/ticket.aspx"
+
+    async def fake_connect(*, cdp_url: str, page_url_substring: str):
+        events.append(f"connect:{cdp_url}:{page_url_substring}")
+        return Target()
+
+    async def fake_send(method: str, params: dict | None = None):
+        events.append(f"send:{method}:{params}")
+        return {}
+
+    async def fake_run_state_machine():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise CDPError("CDP command timed out: Runtime.evaluate")
+        return True
+
+    async def fake_sleep(value: float):
+        events.append(f"sleep:{value}")
+
+    monkeypatch.setattr(bot.cdp, "connect", fake_connect)
+    monkeypatch.setattr(bot.cdp, "_send", fake_send)
+    monkeypatch.setattr(bot, "_run_state_machine", fake_run_state_machine)
+    monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.flow.asyncio.sleep", fake_sleep)
+
+    result = await bot.run()
+
+    assert result is True
+    assert attempts == 2
+    assert any(event.startswith("send:Page.reload:") for event in events)
+
+
+@pytest.mark.asyncio
+async def test_ticket_showtime_uses_retry_delay(monkeypatch):
+    bot = _make_bot()
+    states = iter(
+        [
+            {"state": "ticket_showtime", "url": "https://www.vscinemas.com.tw/vsTicketing/ticketing/ticket.aspx"},
+            {"state": "order_confirm", "url": "https://sales.vscinemas.com.tw/VieShowTicketT2/Home/OrderConfirm"},
+        ]
+    )
+    sleeps: list[float] = []
+
+    async def fake_wait_page_ready(timeout: float = 1.5):
+        return None
+
+    async def fake_read_state():
+        return next(states)
+
+    async def fake_wait_for_sale_window():
+        return True
+
+    async def fake_click_showtime():
+        return True
+
+    async def fake_close_dialog():
+        return False
+
+    async def fake_click_no_seat_ok_if_present():
+        return False
+
+    async def fake_sleep(value: float):
+        sleeps.append(value)
+
+    monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
+    monkeypatch.setattr(bot, "_read_state", fake_read_state)
+    monkeypatch.setattr(bot, "_wait_for_sale_window", fake_wait_for_sale_window)
+    monkeypatch.setattr(bot, "_click_showtime", fake_click_showtime)
+    monkeypatch.setattr(bot, "_close_dialog_if_present", fake_close_dialog)
+    monkeypatch.setattr(bot, "_click_no_seat_ok_if_present", fake_click_no_seat_ok_if_present)
+    monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.flow.asyncio.sleep", fake_sleep)
+
+    result = await bot._run_state_machine()
+
+    assert result is True
+    assert flow_module.SHOWTIME_RETRY_DELAY_SECONDS in sleeps
+
+
+@pytest.mark.asyncio
+async def test_ticket_showtime_closes_no_seat_popup_before_clicking_again(monkeypatch):
+    bot = _make_bot()
+    states = iter(
+        [
+            {"state": "ticket_showtime", "url": "https://www.vscinemas.com.tw/vsTicketing/ticketing/ticket.aspx"},
+            {"state": "ticket_showtime", "url": "https://www.vscinemas.com.tw/vsTicketing/ticketing/ticket.aspx"},
+            {"state": "order_confirm", "url": "https://sales.vscinemas.com.tw/VieShowTicketT2/Home/OrderConfirm"},
+        ]
+    )
+    events: list[str] = []
+    popup_results = iter([True, False])
+
+    async def fake_wait_page_ready(timeout: float = 1.5):
+        return None
+
+    async def fake_read_state():
+        return next(states)
+
+    async def fake_wait_for_sale_window():
+        return True
+
+    async def fake_click_no_seat_ok_if_present():
+        result = next(popup_results)
+        events.append("popup_ok" if result else "popup_clear")
+        return result
+
+    async def fake_click_showtime():
+        events.append("showtime")
+        return True
+
+    async def fake_sleep(_value: float):
+        return None
+
+    monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
+    monkeypatch.setattr(bot, "_read_state", fake_read_state)
+    monkeypatch.setattr(bot, "_wait_for_sale_window", fake_wait_for_sale_window)
+    monkeypatch.setattr(bot, "_click_no_seat_ok_if_present", fake_click_no_seat_ok_if_present)
+    monkeypatch.setattr(bot, "_click_showtime", fake_click_showtime)
+    monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.flow.asyncio.sleep", fake_sleep)
+
+    result = await bot._run_state_machine()
+
+    assert result is True
+    assert events == ["popup_ok", "popup_clear", "showtime"]
+
+
+@pytest.mark.asyncio
+async def test_seat_selection_closes_no_seat_popup_before_continue(monkeypatch):
+    bot = _make_bot()
+    states = iter(
+        [
+            {"state": "seat_selection", "url": "https://sales.vscinemas.com.tw/VieShowTicketT2/Home/SelectSeats"},
+            {"state": "order_confirm", "url": "https://sales.vscinemas.com.tw/VieShowTicketT2/Home/OrderConfirm"},
+        ]
+    )
+    events: list[str] = []
+
+    async def fake_wait_page_ready(timeout: float = 1.5):
+        return None
+
+    async def fake_read_state():
+        return next(states)
+
+    async def fake_click_no_seat_ok_if_present():
+        events.append("popup_ok")
+        return True
+
+    async def fake_click_primary_continue():
+        events.append("continue")
+        return True
+
+    async def fake_sleep(_value: float):
+        return None
+
+    monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
+    monkeypatch.setattr(bot, "_read_state", fake_read_state)
+    monkeypatch.setattr(bot, "_click_no_seat_ok_if_present", fake_click_no_seat_ok_if_present)
+    monkeypatch.setattr(bot, "_click_primary_continue", fake_click_primary_continue)
+    monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.flow.asyncio.sleep", fake_sleep)
+
+    result = await bot._run_state_machine()
+
+    assert result is True
+    assert events == ["popup_ok"]
 
 
 @pytest.mark.asyncio

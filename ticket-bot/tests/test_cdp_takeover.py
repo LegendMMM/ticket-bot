@@ -118,6 +118,53 @@ async def test_engine_evaluate_and_dispatch(monkeypatch):
     assert "Input.dispatchMouseEvent" in engine._ws.sent[1]  # type: ignore[index]
 
 
+@pytest.mark.asyncio
+async def test_engine_command_times_out_when_renderer_never_responds():
+    engine = CDPTakeoverEngine()
+    engine._command_timeout = 0.01  # noqa: SLF001
+
+    class UnresponsiveWS:
+        async def send_text(self, _payload: str) -> None:
+            return None
+
+        async def recv_text(self) -> str:
+            await asyncio.Event().wait()
+            return ""
+
+    engine._ws = UnresponsiveWS()  # type: ignore[assignment]
+
+    with pytest.raises(CDPError, match="timed out"):
+        await asyncio.wait_for(engine._send("Runtime.evaluate"), timeout=0.1)  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_engine_auto_accepts_dialog_while_input_command_is_pending():
+    engine = CDPTakeoverEngine(auto_accept_dialogs=True)
+
+    class DialogWS:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+            self.responses = [
+                json.dumps({"method": "Page.javascriptDialogOpening", "params": {"message": "座位已滿"}}),
+                json.dumps({"id": 2, "result": {}}),
+                json.dumps({"id": 1, "result": {}}),
+            ]
+
+        async def send_text(self, payload: str) -> None:
+            self.sent.append(payload)
+
+        async def recv_text(self) -> str:
+            return self.responses.pop(0)
+
+    engine._ws = DialogWS()  # type: ignore[assignment]
+
+    await engine._send("Input.dispatchMouseEvent", {"type": "mouseReleased"})  # noqa: SLF001
+
+    sent = [json.loads(payload) for payload in engine._ws.sent]  # type: ignore[union-attr]
+    assert sent[1]["method"] == "Page.handleJavaScriptDialog"
+    assert sent[1]["params"] == {"accept": True}
+
+
 def test_engine_connect_rejects_missing_targets(monkeypatch):
     engine = CDPTakeoverEngine()
     monkeypatch.setattr(

@@ -172,11 +172,13 @@ def _http_get_json(endpoint: str) -> list[dict[str, Any]]:
 class CDPTakeoverEngine:
     """Direct Chrome DevTools Protocol helper for takeover mode."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, command_timeout: float = 5.0, auto_accept_dialogs: bool = False) -> None:
         self._ws: _WebSocketClient | None = None
         self._next_id = 0
         self._target: CDPTarget | None = None
         self._pending: dict[int, dict[str, Any]] = {}
+        self._command_timeout = max(0.1, float(command_timeout))
+        self._auto_accept_dialogs = bool(auto_accept_dialogs)
 
     @property
     def target(self) -> CDPTarget | None:
@@ -259,11 +261,31 @@ class CDPTakeoverEngine:
         message_id = self._next_id
         await self._ws.send_text(json.dumps({"id": message_id, "method": method, "params": params or {}}))
 
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._command_timeout
         while True:
-            raw = await self._ws.recv_text()
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise CDPError(f"CDP command timed out: {method}")
+            try:
+                raw = await asyncio.wait_for(self._ws.recv_text(), timeout=remaining)
+            except TimeoutError as exc:
+                raise CDPError(f"CDP command timed out: {method}") from exc
             if not raw:
                 continue
             response = json.loads(raw)
+            if self._auto_accept_dialogs and response.get("method") == "Page.javascriptDialogOpening":
+                self._next_id += 1
+                await self._ws.send_text(
+                    json.dumps(
+                        {
+                            "id": self._next_id,
+                            "method": "Page.handleJavaScriptDialog",
+                            "params": {"accept": True},
+                        }
+                    )
+                )
+                continue
             if response.get("id") == message_id:
                 if "error" in response:
                     error = response["error"]

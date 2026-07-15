@@ -12,6 +12,9 @@ from ticket_bot.config import AppConfig, EventConfig, SessionConfig
 
 logger = logging.getLogger(__name__)
 
+SHOWTIME_RETRY_DELAY_SECONDS = 1.0
+CDP_RECOVERY_DELAY_SECONDS = 1.0
+
 
 READ_PAGE_STATE_JS = """
 (() => {
@@ -209,15 +212,16 @@ READ_NO_SEAT_OK_BUTTON_JS = """
     if (!s) return false;
     return s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity || "1") >= 0.05;
   };
-  const bodyText = txt(document.body);
-  const noSeat = /(\\u5ea7\\u4f4d\\u6578\\u4e0d\\u8db3|\\u53ef\\u9078\\u64c7\\u7684\\u5ea7\\u4f4d\\u6578\\u4e0d\\u8db3|\\u8acb\\u9078\\u64c7\\u5176\\u4ed6\\u5834\\u6b21|not enough seat|insufficient seat)/i.test(bodyText);
-  if (!noSeat) return null;
+  const noSeatPattern = /(\\u5ea7\\u4f4d\\u6578\\u4e0d\\u8db3|\\u53ef\\u9078\\u64c7\\u7684\\u5ea7\\u4f4d\\u6578\\u4e0d\\u8db3|\\u8acb\\u9078\\u64c7\\u5176\\u4ed6\\u5834\\u6b21|\\u5ea7\\u4f4d\\u5df2\\u6eff|\\u5df2\\u6eff\\u5ea7|not enough seats?|insufficient seats?|no seats? available|sold out|fully booked)/i;
+  const dialogSelectors = ".swal2-popup,.swal2-container,.modal.show,[role='dialog'],.ui-dialog,[class*='popup'],[class*='dialog']";
+  const scope = Array.from(document.querySelectorAll(dialogSelectors)).find((n) => vis(n) && noSeatPattern.test(txt(n)));
+  if (!scope) return null;
 
   let best = null;
-  for (const n of document.querySelectorAll("button,a,input[type='button'],input[type='submit']")) {
+  for (const n of scope.querySelectorAll("button,a,input[type='button'],input[type='submit']")) {
     if (!vis(n)) continue;
     const t = txt(n);
-    if (!/(^ok$|\\u78ba\\u5b9a)/i.test(t)) continue;
+    if (!/(^(?:ok|back|close|confirm|try again)$|\\u78ba\\u5b9a|\\u77e5\\u9053\\u4e86|\\u8fd4\\u56de|\\u95dc\\u9589|\\u91cd\\u65b0\\u9078\\u64c7|\\u91cd\\u8a66)/i.test(t)) continue;
     const r = n.getBoundingClientRect();
     const style = window.getComputedStyle(n);
     const z = Number(style && style.zIndex ? style.zIndex : "0");
@@ -312,7 +316,7 @@ class VieShowTakeoverV3:
         self.config = config
         self.event = event
         self.session = session
-        self.cdp = CDPTakeoverEngine()
+        self.cdp = CDPTakeoverEngine(auto_accept_dialogs=True)
         self._status_callback: Callable[[str], None] | None = None
         self._stop_requested = False
         self._last_mouse = (140.0, 120.0)
@@ -695,10 +699,13 @@ class VieShowTakeoverV3:
             if state == "ticket_showtime":
                 if not await self._wait_for_sale_window():
                     continue
+                if await self._click_no_seat_ok_if_present():
+                    await asyncio.sleep(SHOWTIME_RETRY_DELAY_SECONDS)
+                    continue
                 await self._click_showtime()
                 await asyncio.sleep(0.02)
                 await self._close_dialog_if_present()
-                await asyncio.sleep(0.02)
+                await asyncio.sleep(SHOWTIME_RETRY_DELAY_SECONDS)
                 continue
 
             if state == "booking_option":
@@ -751,6 +758,9 @@ class VieShowTakeoverV3:
                 continue
 
             if state == "seat_selection":
+                if await self._click_no_seat_ok_if_present():
+                    await asyncio.sleep(SHOWTIME_RETRY_DELAY_SECONDS)
+                    continue
                 clicked = False
                 for _ in range(10):
                     clicked = await self._click_primary_continue()
@@ -783,7 +793,34 @@ class VieShowTakeoverV3:
             await self.cdp._send("Page.enable", {})  # noqa: SLF001
         except CDPError:
             pass
-        return await self._run_state_machine()
+        while not self._stop_requested:
+            try:
+                return await self._run_state_machine()
+            except CDPError as exc:
+                if self._stop_requested:
+                    return False
+                self._report(f"CDP stalled ({exc}); recovering the VieShow page.")
+                try:
+                    await self.cdp._send("Page.handleJavaScriptDialog", {"accept": True})  # noqa: SLF001
+                    self._report("Accepted the blocking VieShow dialog.")
+                except CDPError:
+                    pass
+                try:
+                    await self.cdp._send("Page.reload", {"ignoreCache": True})  # noqa: SLF001
+                    self._report("Reloaded the VieShow page after a CDP stall.")
+                except CDPError as reload_exc:
+                    self._report(f"Page reload failed ({reload_exc}); reconnecting to Chrome.")
+                    await self.cdp.close()
+                    target = await self.cdp.connect(cdp_url=cdp_url, page_url_substring=page_filter)
+                    self._report(f"Reattached tab: {target.url}")
+                    try:
+                        await self.cdp._send("Page.enable", {})  # noqa: SLF001
+                    except CDPError:
+                        pass
+                self._last_state = ""
+                self._ticket_qty_ready = False
+                await asyncio.sleep(CDP_RECOVERY_DELAY_SECONDS)
+        return False
 
 
 __all__ = ["VieShowTakeoverV3", "read_showtime_options"]
