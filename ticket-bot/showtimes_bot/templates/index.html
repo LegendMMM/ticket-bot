@@ -314,13 +314,16 @@
     function payloadFromForm() {
       const select = document.getElementById("showtime_selector");
       const opt = select.options[select.selectedIndex] || null;
+      const selectedShowtime = opt && opt.value
+        ? String(opt.dataset.value || opt.textContent || "")
+        : "";
       return {
         debug_port: Number(document.getElementById("debug_port").value || 9333),
         page_url_substring: document.getElementById("page_url_substring").value.trim(),
         event_name: document.getElementById("event_name").value.trim(),
         selected_showtime_option_id: opt ? String(opt.value || "") : "",
-        selected_showtime_value: opt ? String(opt.dataset.value || opt.textContent || "") : "",
-        showtime_keyword: opt ? String(opt.dataset.value || opt.textContent || "") : "",
+        selected_showtime_value: selectedShowtime,
+        showtime_keyword: selectedShowtime,
         ticket_count: Number(document.getElementById("ticket_count").value || 2),
         ticket_type: document.getElementById("ticket_type").value,
         manual_seat_selection: document.getElementById("manual_seat_selection").checked,
