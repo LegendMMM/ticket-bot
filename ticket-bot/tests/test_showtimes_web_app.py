@@ -105,16 +105,17 @@ def test_log_formatter_redacts_webhook_from_messages_and_exceptions():
     assert "<redacted-discord-webhook>" in exception
 
 
-def test_index_describes_payment_page_as_the_completion_boundary(tmp_path):
+def test_index_describes_confirm_order_as_the_completion_boundary(tmp_path):
     app = _make_app(tmp_path)
 
     response = app.test_client().get("/")
     body = response.get_data(as_text=True)
 
     assert response.status_code == 200
-    assert "送出訂單並抵達付款頁後停止" in body
-    assert "付款需由你手動完成" in body
-    assert "已進入付款頁" in body
+    assert "抵達確認訂單頁就立即停止並通知" in body
+    assert "送出訂單與付款全部由你手動完成" in body
+    assert "已抵達確認訂單頁" in body
+    assert "流程通知" in body
 
 
 def test_configure_discord_tests_persists_and_redacts(monkeypatch, tmp_path):
@@ -198,6 +199,116 @@ def test_default_launch_port_and_profile_are_showtimes_only(monkeypatch, tmp_pat
     )
 
 
+def test_non_object_start_payload_sends_discord_failure_notification(monkeypatch, tmp_path):
+    notifications = []
+
+    async def fake_send_discord(**kwargs):
+        notifications.append(kwargs)
+        return True
+
+    monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
+    app = _make_app(tmp_path)
+    app.bot_state["discord_webhook_url"] = "https://discord.com/api/webhooks/payload"
+
+    response = app.test_client().post("/api/start", json=[])
+
+    assert response.status_code == 400
+    assert [item["status"] for item in notifications] == ["搶票失敗"]
+    assert app.bot_state["status"] == "error"
+
+
+def test_runtime_setup_exception_sends_discord_failure_notification(monkeypatch, tmp_path):
+    notifications = []
+
+    def fail_runtime_setup(_raw):
+        raise RuntimeError("invalid runtime")
+
+    async def fake_send_discord(**kwargs):
+        notifications.append(kwargs)
+        return True
+
+    monkeypatch.setattr(web_app, "build_runtime_objects", fail_runtime_setup)
+    monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
+    app = _make_app(tmp_path)
+    app.bot_state["discord_webhook_url"] = "https://discord.com/api/webhooks/runtime"
+
+    response = app.test_client().post("/api/start", json={})
+
+    assert response.status_code == 400
+    assert [item["status"] for item in notifications] == ["搶票失敗"]
+    assert app.bot_state["status"] == "error"
+
+
+def test_closed_chrome_port_sends_discord_failure_notification(monkeypatch, tmp_path):
+    notifications = []
+
+    async def fake_send_discord(**kwargs):
+        notifications.append(kwargs)
+        return True
+
+    monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: False)
+    app = _make_app(tmp_path)
+    app.bot_state["discord_webhook_url"] = "https://discord.com/api/webhooks/port"
+
+    response = app.test_client().post("/api/start", json={})
+
+    assert response.status_code == 400
+    assert [item["status"] for item in notifications] == ["搶票失敗"]
+    assert app.bot_state["status"] == "error"
+
+
+def test_showtime_read_exception_sends_discord_failure_notification(monkeypatch, tmp_path):
+    notifications = []
+
+    async def fail_showtime_read(**_kwargs):
+        raise RuntimeError("page unreadable")
+
+    async def fake_send_discord(**kwargs):
+        notifications.append(kwargs)
+        return True
+
+    monkeypatch.setattr(web_app, "read_showtime_options", fail_showtime_read)
+    monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    app = _make_app(tmp_path)
+    app.bot_state["discord_webhook_url"] = "https://discord.com/api/webhooks/read"
+
+    response = app.test_client().post("/api/start", json={})
+
+    assert response.status_code == 502
+    assert [item["status"] for item in notifications] == ["搶票失敗"]
+    assert app.bot_state["status"] == "error"
+
+
+def test_worker_start_exception_sends_discord_failure_notification(monkeypatch, tmp_path):
+    notifications = []
+
+    class FailingThread:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("thread unavailable")
+
+    async def fake_send_discord(**kwargs):
+        notifications.append(kwargs)
+        return True
+
+    app = _make_app(tmp_path)
+    app.bot_state["discord_webhook_url"] = "https://discord.com/api/webhooks/thread"
+    monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    monkeypatch.setattr(web_app.threading, "Thread", FailingThread)
+
+    response = app.test_client().post("/api/start", json={})
+
+    assert response.status_code == 500
+    assert [item["status"] for item in notifications] == ["搶票失敗"]
+    assert app.bot_state["status"] == "error"
+    assert app.bot_state["running"] is False
+
+
 def test_late_discord_config_is_used_once_on_success(monkeypatch, tmp_path):
     started = threading.Event()
     finish = threading.Event()
@@ -253,7 +364,263 @@ def test_late_discord_config_is_used_once_on_success(monkeypatch, tmp_path):
     assert status["status"] == "success"
     assert status["discord_notification_sent"] is True
     assert status["discord_notification_status"] == "sent"
-    assert any("reached payment page" in item for item in status["logs"])
+    assert any("Reached confirm order page" in item for item in status["logs"])
+
+
+def test_worker_false_result_sends_one_discord_failure_notification(monkeypatch, tmp_path):
+    notifications = []
+
+    class FakeFlow:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def set_status_callback(self, _callback):
+            pass
+
+        async def run(self):
+            return False
+
+        async def close(self):
+            pass
+
+    async def fake_send_discord(**kwargs):
+        notifications.append(kwargs)
+        return True
+
+    monkeypatch.setattr(web_app, "ShowtimesTakeoverFlow", FakeFlow)
+    monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    app = _make_app(tmp_path)
+    app.bot_state["discord_webhook_url"] = "https://discord.com/api/webhooks/failure"
+
+    response = app.test_client().post("/api/start", json={})
+    assert response.status_code == 200
+    _wait_for_worker(app)
+
+    assert [item["status"] for item in notifications] == ["搶票失敗"]
+    status = app.test_client().get("/api/status").get_json()
+    assert status["status"] == "error"
+    assert status["discord_notification_sent"] is True
+    assert status["discord_notification_status"] == "sent"
+    assert any("before reaching confirm order page" in item for item in status["logs"])
+
+
+def test_failure_notification_error_does_not_change_worker_error_state(monkeypatch, tmp_path):
+    class FakeFlow:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def set_status_callback(self, _callback):
+            pass
+
+        async def run(self):
+            return False
+
+        async def close(self):
+            pass
+
+    async def fail_notification(**_kwargs):
+        raise RuntimeError("delivery unavailable")
+
+    monkeypatch.setattr(web_app, "ShowtimesTakeoverFlow", FakeFlow)
+    monkeypatch.setattr(web_app, "send_discord", fail_notification)
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    app = _make_app(tmp_path)
+    app.bot_state["discord_webhook_url"] = "https://discord.com/api/webhooks/failure-error"
+
+    response = app.test_client().post("/api/start", json={})
+    assert response.status_code == 200
+    _wait_for_worker(app)
+
+    status = app.test_client().get("/api/status").get_json()
+    assert status["status"] == "error"
+    assert status["discord_notification_sent"] is False
+    assert status["discord_notification_status"] == "failed"
+
+
+def test_worker_exception_sends_one_discord_failure_notification(monkeypatch, tmp_path):
+    notifications = []
+
+    class FakeFlow:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def set_status_callback(self, _callback):
+            pass
+
+        async def run(self):
+            raise RuntimeError("worker exploded")
+
+        async def close(self):
+            pass
+
+    async def fake_send_discord(**kwargs):
+        notifications.append(kwargs)
+        return True
+
+    monkeypatch.setattr(web_app, "ShowtimesTakeoverFlow", FakeFlow)
+    monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    app = _make_app(tmp_path)
+    app.bot_state["discord_webhook_url"] = "https://discord.com/api/webhooks/exception"
+
+    response = app.test_client().post("/api/start", json={})
+    assert response.status_code == 200
+    _wait_for_worker(app)
+
+    assert [item["status"] for item in notifications] == ["搶票失敗"]
+    status = app.test_client().get("/api/status").get_json()
+    assert status["status"] == "error"
+    assert status["discord_notification_sent"] is True
+    assert status["discord_notification_status"] == "sent"
+    assert any("RuntimeError" in item for item in status["logs"])
+
+
+def test_manual_stop_does_not_send_a_false_failure_notification(monkeypatch, tmp_path):
+    started = threading.Event()
+    stopped = threading.Event()
+    notifications = []
+
+    class FakeFlow:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def set_status_callback(self, _callback):
+            pass
+
+        async def run(self):
+            started.set()
+            while not stopped.is_set():
+                await asyncio.sleep(0.01)
+            return False
+
+        async def close(self):
+            pass
+
+        def request_stop(self):
+            stopped.set()
+
+    async def fake_send_discord(**kwargs):
+        notifications.append(kwargs)
+        return True
+
+    monkeypatch.setattr(web_app, "ShowtimesTakeoverFlow", FakeFlow)
+    monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    app = _make_app(tmp_path)
+    app.bot_state["discord_webhook_url"] = "https://discord.com/api/webhooks/manual-stop"
+    client = app.test_client()
+
+    assert client.post("/api/start", json={}).status_code == 200
+    assert started.wait(timeout=1)
+    assert client.post("/api/stop").status_code == 200
+    _wait_for_worker(app)
+
+    assert notifications == []
+    status = client.get("/api/status").get_json()
+    assert status["status"] == "stopped"
+    assert status["discord_notification_status"] == "not_sent"
+
+
+def test_immediate_stop_prevents_worker_from_running_before_instance_publication(
+    monkeypatch,
+    tmp_path,
+):
+    constructor_started = threading.Event()
+    release_constructor = threading.Event()
+    run_called = threading.Event()
+    notifications = []
+
+    class FakeFlow:
+        def __init__(self, *_args, **_kwargs):
+            constructor_started.set()
+            assert release_constructor.wait(timeout=1)
+
+        def set_status_callback(self, _callback):
+            pass
+
+        async def run(self):
+            run_called.set()
+            return False
+
+        async def close(self):
+            pass
+
+    async def fake_send_discord(**kwargs):
+        notifications.append(kwargs)
+        return True
+
+    monkeypatch.setattr(web_app, "ShowtimesTakeoverFlow", FakeFlow)
+    monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    app = _make_app(tmp_path)
+    app.bot_state["discord_webhook_url"] = "https://discord.com/api/webhooks/immediate-stop"
+    client = app.test_client()
+
+    assert client.post("/api/start", json={}).status_code == 200
+    assert constructor_started.wait(timeout=1)
+    assert client.post("/api/stop").status_code == 200
+    release_constructor.set()
+    _wait_for_worker(app)
+
+    assert run_called.is_set() is False
+    assert notifications == []
+    status = client.get("/api/status").get_json()
+    assert status["status"] == "stopped"
+    assert status["discord_notification_status"] == "not_sent"
+
+
+def test_late_stop_cannot_overwrite_a_terminal_success(monkeypatch, tmp_path):
+    notification_started = threading.Event()
+    release_notification = threading.Event()
+    stop_result = {}
+
+    class FakeFlow:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def set_status_callback(self, _callback):
+            pass
+
+        async def run(self):
+            return True
+
+        async def close(self):
+            pass
+
+    async def blocked_send_discord(**_kwargs):
+        notification_started.set()
+        while not release_notification.is_set():
+            await asyncio.sleep(0.01)
+        return True
+
+    monkeypatch.setattr(web_app, "ShowtimesTakeoverFlow", FakeFlow)
+    monkeypatch.setattr(web_app, "send_discord", blocked_send_discord)
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    app = _make_app(tmp_path)
+    app.bot_state["discord_webhook_url"] = "https://discord.com/api/webhooks/late-stop"
+
+    assert app.test_client().post("/api/start", json={}).status_code == 200
+    assert notification_started.wait(timeout=1)
+
+    def request_stop():
+        with app.test_client() as client:
+            stop_result["response"] = client.post("/api/stop")
+
+    stop_thread = threading.Thread(target=request_stop)
+    stop_thread.start()
+    time.sleep(0.05)
+    assert stop_thread.is_alive()
+
+    release_notification.set()
+    stop_thread.join(timeout=1)
+    assert not stop_thread.is_alive()
+    _wait_for_worker(app)
+
+    assert stop_result["response"].status_code == 400
+    status = app.test_client().get("/api/status").get_json()
+    assert status["status"] == "success"
+    assert status["discord_notification_status"] == "sent"
 
 
 def test_discord_failure_does_not_change_success(monkeypatch, tmp_path):
@@ -361,15 +728,23 @@ def test_start_replaces_stale_client_target_when_page_has_one_showtime(monkeypat
 
 
 def test_start_rejects_stale_client_target_when_page_has_multiple_showtimes(monkeypatch, tmp_path):
+    notifications = []
+
     async def current_showtimes(**_kwargs):
         return [
             {"optionId": "0", "text": "15:05", "value": "15:05"},
             {"optionId": "1", "text": "18:30", "value": "18:30"},
         ]
 
+    async def fake_send_discord(**kwargs):
+        notifications.append(kwargs)
+        return True
+
     monkeypatch.setattr(web_app, "read_showtime_options", current_showtimes)
+    monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
     monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
     app = _make_app(tmp_path)
+    app.bot_state["discord_webhook_url"] = "https://discord.com/api/webhooks/preflight"
 
     response = app.test_client().post(
         "/api/start",
@@ -382,3 +757,5 @@ def test_start_rejects_stale_client_target_when_page_has_multiple_showtimes(monk
     assert response.status_code == 409
     assert "重新整理並重選場次" in response.get_json()["error"]
     assert app.bot_state["running"] is False
+    assert [item["status"] for item in notifications] == ["搶票失敗"]
+    assert app.bot_state["discord_notification_status"] == "sent"

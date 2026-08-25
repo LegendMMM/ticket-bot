@@ -211,7 +211,7 @@
     <section class="hero">
       <div style="font-size:.78rem; letter-spacing:.14em; text-transform:uppercase; color:#8d5629; font-weight:700;">ShowTimes takeover-first</div>
       <h1>秀泰搶票 Web 控制台</h1>
-      <p>接管秀泰專用 Chrome 分頁後，鎖定指定場次、選票種與座位，送出訂單並抵達付款頁後停止；付款需由你手動完成。</p>
+      <p>接管秀泰專用 Chrome 分頁後，鎖定指定場次、選票種與座位；抵達確認訂單頁就立即停止並通知，送出訂單與付款全部由你手動完成。</p>
     </section>
 
     <div class="grid">
@@ -276,8 +276,7 @@
         </div>
 
         <label class="check"><input id="manual_seat_selection" type="checkbox">手動選位（不勾選＝主動快速搶可用座位）</label>
-        <label class="check"><input id="skip_concessions" type="checkbox" checked>自動略過加購頁（之後仍會送出訂單並進入付款頁）</label>
-        <div class="hint">建議先在秀泰專用 Chrome 設好手機載具或發票愛心碼；若尚未設定，機器人會在發票選項安靜等待，設好後自動續跑。</div>
+        <label class="check"><input id="skip_concessions" type="checkbox" checked>自動略過加購頁（之後到確認訂單頁即停止）</label>
 
         <div class="field">
           <label for="discord_webhook_url">Discord 通知</label>
@@ -363,15 +362,15 @@
       const statusLabels = {
         idle: "待命",
         running: "執行中",
-        success: "已進入付款頁",
+        success: "已抵達確認訂單頁",
         error: "未完成",
         stopped: "已停止",
       };
       const statusDetails = {
         idle: "等待開始",
         running: "正在執行搶票流程",
-        success: "訂單已送出，請在秀泰頁面手動完成付款",
-        error: "未抵達付款頁，請查看 Log",
+        success: "流程已停止並嘗試通知；請自行送出訂單與付款",
+        error: "未抵達確認訂單頁，已嘗試發送失敗通知，請查看 Log",
         stopped: "流程已停止",
       };
       document.getElementById("status_dot").className = `dot ${status}`;
@@ -383,8 +382,8 @@
       const testStatus = String(data.discord_test_status || "not_tested");
       const notifyStatus = String(data.discord_notification_status || "not_sent");
       document.getElementById("discord_status").textContent = configured
-        ? `Webhook 已設定｜測試：${testStatus}｜成功通知：${notifyStatus}`
-        : `Webhook 尚未設定｜測試：${testStatus}｜成功通知：${notifyStatus}`;
+        ? `Webhook 已設定｜測試：${testStatus}｜流程通知：${notifyStatus}`
+        : `Webhook 尚未設定｜測試：${testStatus}｜流程通知：${notifyStatus}`;
       renderLogs(data.logs || []);
       setButtons(Boolean(data.running));
     }

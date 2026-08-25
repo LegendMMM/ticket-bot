@@ -30,10 +30,6 @@ CDP_RECOVERY_DELAY_SECONDS = 1.0
 CDP_MAX_RECOVERY_ATTEMPTS = 3
 TICKET_NEXT_RETRY_SECONDS = 5.0
 CONCESSIONS_NEXT_RETRY_SECONDS = 45.0
-CONFIRM_READY_TIMEOUT_SECONDS = 30.0
-CONFIRM_SUBMIT_TIMEOUT_SECONDS = 60.0
-PAYMENT_GATEWAY_POLL_SECONDS = 0.05
-RECEIPT_GATE_RETRY_SECONDS = 0.25
 RECOVERABLE_CDP_ERRORS = (CDPError, EOFError, ConnectionError, asyncio.IncompleteReadError)
 
 
@@ -42,23 +38,28 @@ SHOWTIMES_TICKETING_URL = "https://www.showtimes.com.tw/ticketing"
 
 READ_PAGE_STATE_JS = """
 (() => {
-  const text = String((document.body && (document.body.innerText || document.body.textContent)) || "")
-    .replace(/\\s+/g, " ")
-    .trim();
   const url = String(location.href || "");
-  let state = "unknown";
+  const readyState = String(document.readyState || "");
+  if (/\\/ticketing\\/cart\\/confirmOrder/i.test(url)) {
+    return { state: "confirm_order", url, readyState };
+  }
 
-  if (/\\/ticketing\\/cart\\/confirmOrder/i.test(url)) state = "confirm_order";
-  else if (/\\/ticketing\\/cart\\/selectConcessions/i.test(url)) state = "select_concessions";
+  let state = "unknown";
+  if (/\\/ticketing\\/cart\\/selectConcessions/i.test(url)) state = "select_concessions";
   else if (/\\/ticketing\\/cart\\/selectSeats/i.test(url)) state = "select_seats";
   else if (/\\/ticketing\\/cart\\/selectTicketTypes\\//i.test(url)) state = "select_ticket_types";
   else if (/\\/ticketing\\/selectEvents\\//i.test(url)) state = "select_events";
-  else if (/showtimes\\.com\\.tw\\/ticketing/i.test(url) && /\\b\\d{1,2}:\\d{2}\\b/.test(text)) state = "select_events";
+  else if (/showtimes\\.com\\.tw\\/ticketing/i.test(url)) {
+    const text = String((document.body && (document.body.innerText || document.body.textContent)) || "")
+      .replace(/\\s+/g, " ")
+      .trim();
+    if (/\\b\\d{1,2}:\\d{2}\\b/.test(text)) state = "select_events";
+  }
 
   return {
     state,
     url,
-    readyState: String(document.readyState || ""),
+    readyState,
   };
 })()
 """
@@ -894,93 +895,6 @@ READ_NEXT_BUTTON_JS = """
 """
 
 
-CLICK_CONFIRM_ORDER_SUBMIT_JS = r"""
-(() => {
-  const pathname = String(location.pathname || "");
-  if (!/^\/ticketing\/cart\/confirmOrder\/?$/i.test(pathname)) {
-    return { action: "route-changed" };
-  }
-
-  const isVisible = (node) => {
-    if (!node) return false;
-    const rect = node.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return false;
-    const style = window.getComputedStyle(node);
-    if (!style) return false;
-    return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity || "1") >= 0.05;
-  };
-  const textOf = (node) => String((node && (node.innerText || node.textContent || node.value)) || "")
-    .replace(/\s+/g, " ")
-    .trim();
-  const isEnabled = (node) => (
-    isVisible(node)
-    && !node.disabled
-    && node.getAttribute("aria-disabled") !== "true"
-  );
-  const exactLeaf = (node, label) => Array.from(node.querySelectorAll("div,p,span"))
-    .some((child) => child.children.length === 0 && textOf(child) === label);
-  const sectionFor = (headingLabel) => {
-    const heading = Array.from(document.querySelectorAll("h3"))
-      .find((node) => isVisible(node) && textOf(node) === headingLabel);
-    return heading && heading.parentElement ? heading.parentElement.parentElement : null;
-  };
-  const receiptSection = sectionFor("\u767c\u7968\u9078\u9805");
-  if (!receiptSection) return { action: "loading" };
-  const receiptCard = (label) => Array.from(receiptSection.querySelectorAll("button"))
-    .filter(isEnabled)
-    .find((node) => exactLeaf(node, label));
-  const detailOf = (node) => textOf(
-    node && node.querySelector("div.text-brand-600.mt-1.truncate.text-xs")
-  );
-  const isConfiguredDetail = (detail) => Boolean(detail)
-    && !/^\u9ede\u64ca\u8a2d\u5b9a\s*\u2192?$/.test(detail);
-
-  const phoneReceipt = receiptCard("\u624b\u6a5f\u8f09\u5177");
-  const loveReceipt = receiptCard("\u6350\u8d08\u767c\u7968");
-  const paperReceipt = receiptCard("\u7d19\u672c\u767c\u7968");
-  const companyReceipt = receiptCard("\u516c\u53f8\u6236");
-  const phoneReady = Boolean(phoneReceipt)
-    && phoneReceipt.classList.contains("border-brand-500")
-    && isConfiguredDetail(detailOf(phoneReceipt));
-  const loveDetail = detailOf(loveReceipt);
-  const loveReady = Boolean(loveReceipt)
-    && loveReceipt.classList.contains("border-rose-500")
-    && isConfiguredDetail(loveDetail)
-    && /\(\d{3,7}\)\s*\u2192?$/.test(loveDetail);
-  const paperReady = Boolean(paperReceipt)
-    && paperReceipt.classList.contains("border-slate-500");
-  const companyReady = Boolean(companyReceipt)
-    && companyReceipt.classList.contains("border-amber-500")
-    && isConfiguredDetail(detailOf(companyReceipt));
-  if (!(phoneReady || loveReady || paperReady || companyReady)) {
-    return { action: "receipt-required" };
-  }
-
-  const paymentSection = sectionFor("\u4ed8\u6b3e\u65b9\u5f0f");
-  if (!paymentSection) return { action: "loading" };
-  const paymentOptions = Array.from(paymentSection.querySelectorAll("button"))
-    .filter(isEnabled)
-    .filter((node) => exactLeaf(node, "\u5176\u4ed6\u4fe1\u7528\u5361\u4ed8\u6b3e")
-      && exactLeaf(node, "\u4f7f\u7528\u4fe1\u7528\u5361\u7dda\u4e0a\u4ed8\u6b3e"));
-  if (paymentOptions.length === 0) {
-    const bodyText = textOf(document.body);
-    return { action: bodyText.includes("\u8f09\u5165\u4ed8\u6b3e\u65b9\u5f0f\u4e2d") ? "loading" : "missing" };
-  }
-  if (paymentOptions.length !== 1) {
-    return { action: "ambiguous", candidateCount: paymentOptions.length };
-  }
-  if (window.__showtimesBotOtherCreditCardStarted === true) {
-    return { action: "already-started", method: "other-credit-card" };
-  }
-
-  window.__showtimesBotOtherCreditCardStarted = true;
-  paymentOptions[0].scrollIntoView({ block: "center", inline: "center", behavior: "auto" });
-  paymentOptions[0].click();
-  return { action: "submitted", method: "other-credit-card" };
-})()
-"""
-
-
 _SALE_TIME_FORMATS = (
     "%Y-%m-%d %H:%M:%S",
     "%Y-%m-%d %H:%M",
@@ -1062,42 +976,6 @@ def _is_showtimes_ticketing_home_url(raw: str) -> bool:
         in {"www.showtimes.com.tw", "showtimes.com.tw"}
         and (parsed.path or "").rstrip("/").lower() == "/ticketing"
     )
-
-
-def _is_confirm_order_url(raw: str) -> bool:
-    text = str(raw or "").strip()
-    if not text:
-        return False
-    try:
-        parsed = urlparse(text)
-        port = parsed.port
-    except ValueError:
-        return False
-    return (
-        parsed.scheme.lower() == "https"
-        and port in {None, 443}
-        and (parsed.hostname or "").lower()
-        in {"www.showtimes.com.tw", "showtimes.com.tw"}
-        and (parsed.path or "").rstrip("/").lower()
-        == "/ticketing/cart/confirmorder"
-    )
-
-
-def _is_external_https_payment_url(raw: str) -> bool:
-    text = str(raw or "").strip()
-    if not text:
-        return False
-    try:
-        parsed = urlparse(text)
-        port = parsed.port
-    except ValueError:
-        return False
-    hostname = (parsed.hostname or "").lower().rstrip(".")
-    if not hostname or parsed.username or parsed.password:
-        return False
-    if "showtimes.com.tw" in hostname:
-        return False
-    return parsed.scheme.lower() == "https" and port in {None, 443}
 
 
 def _select_events_identity(raw: str) -> str:
@@ -1358,7 +1236,7 @@ async def read_showtime_options(*, cdp_url: str, page_url_substring: str) -> lis
 
 
 class ShowtimesTakeoverFlow:
-    """Take over a ShowTimes tab, submit once, and stop at the external payment page."""
+    """Take over a ShowTimes tab and stop before touching confirmOrder controls."""
 
     def __init__(self, config: AppConfig, event: EventConfig, session: SessionConfig | None = None):
         self.config = config
@@ -1385,10 +1263,6 @@ class ShowtimesTakeoverFlow:
         self._ticket_next_started_at = 0.0
         self._concessions_next_inflight = False
         self._concessions_next_started_at = 0.0
-        self._confirm_page_started_at = 0.0
-        self._confirm_submit_inflight = False
-        self._confirm_submit_started_at = 0.0
-        self._receipt_gate_reported = False
         self._sale_time = _parse_sale_time(event.sale_time)
         self._invalid_sale_time = bool(str(event.sale_time or "").strip()) and self._sale_time is None
         self._official_sale_time: datetime | None = None
@@ -1440,6 +1314,12 @@ class ShowtimesTakeoverFlow:
         deadline = asyncio.get_running_loop().time() + timeout
         while not self._stop_requested and asyncio.get_running_loop().time() < deadline:
             info = await self._read_state()
+            state = self._state_from_url(
+                str(info.get("url") or ""),
+                str(info.get("state") or "unknown"),
+            )
+            if state == "confirm_order":
+                return
             if str(info.get("readyState") or "") in {"interactive", "complete"}:
                 return
             await asyncio.sleep(0.03)
@@ -1798,79 +1678,6 @@ class ShowtimesTakeoverFlow:
         self._report(f"Clicked next at {step_name}: {payload.get('label') or '(unknown)'}")
         return True
 
-    async def _click_confirm_order_submit(self) -> str:
-        """Start exactly one guarded other-credit-card checkout attempt."""
-
-        if self._confirm_submit_inflight:
-            return "already-started"
-
-        loop = asyncio.get_running_loop()
-        self._confirm_submit_inflight = True
-        if self._confirm_submit_started_at <= 0:
-            self._confirm_submit_started_at = loop.time()
-
-        payload = await self.cdp.evaluate(CLICK_CONFIRM_ORDER_SUBMIT_JS)
-        action = str(payload.get("action") or "") if isinstance(payload, dict) else ""
-        if action == "submitted":
-            self._report(
-                "Order submission started with the guarded other-credit-card option; "
-                "waiting for the external payment page without clicking anything else."
-            )
-            return action
-        if action == "already-started":
-            self._report(
-                "This confirmation-page document already recorded an order attempt. "
-                "Only observing for the payment page; it will not submit again."
-            )
-            return action
-
-        self._confirm_submit_inflight = False
-        self._confirm_submit_started_at = 0.0
-        return action or "unknown"
-
-    async def _current_url_from_navigation_history(self) -> str:
-        result = await self.cdp._send("Page.getNavigationHistory", {})  # noqa: SLF001
-        entries = list(result.get("entries") or []) if isinstance(result, dict) else []
-        try:
-            current_index = int(result.get("currentIndex", -1))
-        except (TypeError, ValueError, AttributeError):
-            current_index = -1
-        if 0 <= current_index < len(entries) and isinstance(entries[current_index], dict):
-            return str(entries[current_index].get("url") or "")
-        return ""
-
-    async def _wait_for_payment_gateway(self) -> bool:
-        """Observe URL only after submission; never reload, reconnect, or touch payment DOM."""
-
-        loop = asyncio.get_running_loop()
-        started_at = self._confirm_submit_started_at or loop.time()
-        deadline = started_at + CONFIRM_SUBMIT_TIMEOUT_SECONDS
-        while not self._stop_requested and loop.time() < deadline:
-            current_url = await self._current_url_from_navigation_history()
-            if _is_external_https_payment_url(current_url):
-                self.last_success_info = "Order submitted; reached external payment page"
-                self._report(
-                    "Order submitted and external payment page reached. "
-                    "Stopped before entering payment details or paying."
-                )
-                return True
-            if current_url and not _is_confirm_order_url(current_url):
-                self._report(
-                    "Order submission left the confirmation page but did not reach the guarded "
-                    "external HTTPS payment page; stopped without retrying to prevent a duplicate order."
-                )
-                return False
-            await asyncio.sleep(PAYMENT_GATEWAY_POLL_SECONDS)
-
-        if self._stop_requested:
-            self._report("Stopped while waiting for the external payment page; order was not retried.")
-        else:
-            self._report(
-                "Payment-page transition timed out after order submission; stopped without retrying "
-                "to prevent a duplicate order."
-            )
-        return False
-
     @staticmethod
     def _seat_target_count(seat_payload: dict[str, Any], fallback_count: int) -> int:
         required_from_page = int(seat_payload.get("requiredFromPage") or 0)
@@ -2065,10 +1872,6 @@ class ShowtimesTakeoverFlow:
                 previous_state = self._last_state
                 self._last_state = state
                 self._report(f"State: {state}")
-                if state == "confirm_order":
-                    self._confirm_page_started_at = asyncio.get_running_loop().time()
-                elif previous_state == "confirm_order" and not self._confirm_submit_inflight:
-                    self._confirm_page_started_at = 0.0
                 if state == "select_seats":
                     self._seat_checkout_active = True
                     self._seat_blacklist.clear()
@@ -2099,42 +1902,12 @@ class ShowtimesTakeoverFlow:
                 self._concessions_next_started_at = 0.0
 
             if state == "confirm_order":
-                action = await self._click_confirm_order_submit()
-                if action in {"submitted", "already-started"}:
-                    return await self._wait_for_payment_gateway()
-
-                if action == "receipt-required":
-                    if not self._receipt_gate_reported:
-                        self._receipt_gate_reported = True
-                        self._report(
-                            "ShowTimes needs a valid receipt setting. Configure a mobile carrier or "
-                            "donation code on this page; the flow will continue automatically."
-                        )
-                    await asyncio.sleep(RECEIPT_GATE_RETRY_SECONDS)
-                    continue
-                self._receipt_gate_reported = False
-
-                loop = asyncio.get_running_loop()
-                ready_started_at = self._confirm_page_started_at or loop.time()
-                if action in {"loading", "missing"}:
-                    if loop.time() - ready_started_at < CONFIRM_READY_TIMEOUT_SECONDS:
-                        await asyncio.sleep(PAYMENT_GATEWAY_POLL_SECONDS)
-                        continue
-                    self._report(
-                        "Confirmation page did not expose the guarded other-credit-card option in "
-                        "time; stopped without submitting the order."
-                    )
-                    return False
-                if action == "ambiguous":
-                    self._report(
-                        "More than one other-credit-card control was found; stopped before submitting "
-                        "the order rather than risk clicking the wrong payment method."
-                    )
-                    return False
+                self.last_success_info = "Reached ShowTimes confirm order page"
                 self._report(
-                    "Confirmation page changed unexpectedly; stopped before submitting the order."
+                    "Reached confirm order page. Stopped before touching any payment control; "
+                    "continue manually."
                 )
-                return False
+                return True
 
             if state == "select_events":
                 validated_event_url = _validated_select_events_url(current_url)
@@ -2280,12 +2053,6 @@ class ShowtimesTakeoverFlow:
                 return await self._run_state_machine()
             except RECOVERABLE_CDP_ERRORS as exc:
                 if self._stop_requested:
-                    return False
-                if self._confirm_submit_inflight:
-                    self._report(
-                        f"CDP became unavailable after order submission may have started ({exc}); "
-                        "stopped without reload, reconnect, or retry to prevent a duplicate order."
-                    )
                     return False
                 recovery_attempts += 1
                 if recovery_attempts > CDP_MAX_RECOVERY_ATTEMPTS:

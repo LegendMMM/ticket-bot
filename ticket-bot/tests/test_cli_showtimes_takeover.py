@@ -59,8 +59,8 @@ def test_showtimes_takeover_command_applies_settings(monkeypatch):
     )
 
     assert result.exit_code == 0
-    assert "order submitted and payment page reached" in result.output.lower()
-    assert "complete payment manually" in result.output.lower()
+    assert "reached confirm order page" in result.output.lower()
+    assert "continue manually" in result.output.lower()
     assert captured["cfg"].showtimes.takeover.enabled is True
     assert captured["cfg"].showtimes.takeover.debug_port == 9555
     assert captured["cfg"].showtimes.takeover.page_url_substring == "showtimes.com.tw/ticketing/cart"

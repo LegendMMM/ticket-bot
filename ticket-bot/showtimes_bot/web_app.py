@@ -255,13 +255,72 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
     }
     app.bot_thread: threading.Thread | None = None
     app.bot_instance = None
+    notification_lock = threading.RLock()
 
     def _add_log(message: str) -> None:
         timestamp = time.strftime("%H:%M:%S")
-        app.bot_state["logs"].append(f"[{timestamp}] {message}")
+        app.bot_state["logs"].append(
+            f"[{timestamp}] {_redact_discord_webhooks(message)}"
+        )
 
     def _status_callback(message: str) -> None:
         _add_log(message)
+
+    def _send_flow_discord_notification(
+        *,
+        event_name: str,
+        event_url: str,
+        status: str,
+        notification_kind: str,
+        loop: asyncio.AbstractEventLoop | None = None,
+    ) -> None:
+        with notification_lock:
+            if app.bot_state["status"] == "stopped":
+                if app.bot_state["discord_notification_status"] == "pending":
+                    app.bot_state["discord_notification_status"] = "not_sent"
+                return
+            if app.bot_state["discord_notification_sent"]:
+                return
+
+            active_webhook = str(app.bot_state["discord_webhook_url"] or "").strip()
+            if not active_webhook:
+                app.bot_state["discord_notification_status"] = "not_configured"
+                _add_log(f"Discord {notification_kind} notification not configured.")
+                return
+
+            try:
+                delivery = send_discord(
+                    webhook_url=active_webhook,
+                    event_name=event_name,
+                    url=event_url,
+                    status=status,
+                    platform="showtimes",
+                )
+                notified = (
+                    loop.run_until_complete(delivery)
+                    if loop is not None
+                    else asyncio.run(delivery)
+                )
+                app.bot_state["discord_notification_sent"] = bool(notified)
+                app.bot_state["discord_notification_status"] = (
+                    "sent" if notified else "rejected"
+                )
+                _add_log(
+                    f"Discord {notification_kind} notification sent."
+                    if notified
+                    else f"Discord {notification_kind} notification was rejected."
+                )
+            except Exception as notify_exc:
+                app.bot_state["discord_notification_status"] = "failed"
+                _add_log(
+                    f"Discord {notification_kind} notification failed "
+                    f"({type(notify_exc).__name__})."
+                )
+                logger.warning(
+                    "Discord %s notification failed (%s)",
+                    notification_kind,
+                    type(notify_exc).__name__,
+                )
 
     @app.route("/")
     def index():
@@ -320,7 +379,7 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
             return jsonify({"error": "Discord test passed but saving failed"}), 500
 
         # Update the shared state after persistence so a running worker picks up
-        # the latest successfully tested URL when it reaches the payment page.
+        # the latest successfully tested URL before its terminal notification.
         app.bot_state["discord_webhook_url"] = webhook_url
         app.bot_state["discord_test_status"] = "sent"
         _add_log("Discord monitoring configured; test notification sent.")
@@ -372,40 +431,134 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
         if app.bot_state["running"]:
             return jsonify({"error": "Bot is already running"}), 400
 
-        data = request.get_json(silent=True) or {}
+        request_payload = request.get_json(silent=True)
+        data = request_payload if isinstance(request_payload, dict) else {}
+        requested_event_name = str(data.get("event_name") or "ShowTimes Takeover").strip()
+        app.bot_state["logs"].clear()
+        app.bot_state["mode"] = "takeover"
+        app.bot_state["discord_notification_status"] = "pending"
+        app.bot_state["discord_notification_sent"] = False
+        if request_payload is not None and not isinstance(request_payload, dict):
+            app.bot_state["status"] = "error"
+            _add_log("[error] Start payload must be a JSON object.")
+            _send_flow_discord_notification(
+                event_name=requested_event_name,
+                event_url=DEFAULT_URL,
+                status="搶票失敗",
+                notification_kind="failure",
+            )
+            return jsonify({"error": "Start payload must be a JSON object."}), 400
+
         config_file = Path(app.config["SHOWTIMES_CONFIG_PATH"])
         try:
             raw = load_yaml(config_file)
         except Exception as exc:
+            app.bot_state["status"] = "error"
+            _add_log(f"[error] Config load failed ({type(exc).__name__}).")
+            _send_flow_discord_notification(
+                event_name=requested_event_name,
+                event_url=DEFAULT_URL,
+                status="搶票失敗",
+                notification_kind="failure",
+            )
             return jsonify({"error": f"Config load failed: {exc}"}), 400
 
-        cfg, event, session = build_runtime_objects(raw)
-        debug_port = as_int(data.get("debug_port", data.get("attach_debug_port", cfg.showtimes.takeover.debug_port)), cfg.showtimes.takeover.debug_port)
-        page_url_substring = str(data.get("page_url_substring", cfg.showtimes.takeover.page_url_substring)).strip() or cfg.showtimes.takeover.page_url_substring
-        event_name = str(data.get("event_name") or event.name).strip() or event.name
-        showtime_keyword = str(data.get("showtime_keyword") or data.get("selected_showtime_value") or cfg.showtimes.showtime_keyword).strip()
-        selected_option_id = str(data.get("selected_showtime_option_id") or event.presale_code).strip()
-        ticket_type = str(data.get("ticket_type") or cfg.showtimes.ticket_type).strip() or cfg.showtimes.ticket_type
-        ticket_count = as_int(data.get("ticket_count", event.ticket_count), event.ticket_count)
-        manual_seat_selection = as_bool(data.get("manual_seat_selection", cfg.showtimes.manual_seat_selection), cfg.showtimes.manual_seat_selection)
-        skip_concessions = as_bool(data.get("skip_concessions", cfg.showtimes.skip_concessions), cfg.showtimes.skip_concessions)
-        sale_time = str(data.get("sale_time") or event.sale_time).strip()
-        apply_overrides(
-            cfg,
-            event,
-            debug_port=debug_port,
-            page_url_substring=page_url_substring,
-            showtime_keyword=showtime_keyword,
-            ticket_count=ticket_count,
-            ticket_type=ticket_type,
-            manual_seat_selection=manual_seat_selection,
-            skip_concessions=skip_concessions,
-            sale_time=sale_time,
-            presale_code=selected_option_id,
-        )
-        event.name = event_name
+        try:
+            cfg, event, session = build_runtime_objects(raw)
+            debug_port = as_int(
+                data.get(
+                    "debug_port",
+                    data.get("attach_debug_port", cfg.showtimes.takeover.debug_port),
+                ),
+                cfg.showtimes.takeover.debug_port,
+            )
+            page_url_substring = (
+                str(
+                    data.get(
+                        "page_url_substring",
+                        cfg.showtimes.takeover.page_url_substring,
+                    )
+                ).strip()
+                or cfg.showtimes.takeover.page_url_substring
+            )
+            event_name = str(data.get("event_name") or event.name).strip() or event.name
+            showtime_keyword = str(
+                data.get("showtime_keyword")
+                or data.get("selected_showtime_value")
+                or cfg.showtimes.showtime_keyword
+            ).strip()
+            selected_option_id = str(
+                data.get("selected_showtime_option_id") or event.presale_code
+            ).strip()
+            ticket_type = (
+                str(data.get("ticket_type") or cfg.showtimes.ticket_type).strip()
+                or cfg.showtimes.ticket_type
+            )
+            ticket_count = as_int(
+                data.get("ticket_count", event.ticket_count),
+                event.ticket_count,
+            )
+            manual_seat_selection = as_bool(
+                data.get(
+                    "manual_seat_selection",
+                    cfg.showtimes.manual_seat_selection,
+                ),
+                cfg.showtimes.manual_seat_selection,
+            )
+            skip_concessions = as_bool(
+                data.get("skip_concessions", cfg.showtimes.skip_concessions),
+                cfg.showtimes.skip_concessions,
+            )
+            sale_time = str(data.get("sale_time") or event.sale_time).strip()
+            apply_overrides(
+                cfg,
+                event,
+                debug_port=debug_port,
+                page_url_substring=page_url_substring,
+                showtime_keyword=showtime_keyword,
+                ticket_count=ticket_count,
+                ticket_type=ticket_type,
+                manual_seat_selection=manual_seat_selection,
+                skip_concessions=skip_concessions,
+                sale_time=sale_time,
+                presale_code=selected_option_id,
+            )
+            event.name = event_name
+        except Exception as exc:
+            app.bot_state["status"] = "error"
+            _add_log(f"[error] Runtime setup failed ({type(exc).__name__}).")
+            _send_flow_discord_notification(
+                event_name=requested_event_name,
+                event_url=DEFAULT_URL,
+                status="搶票失敗",
+                notification_kind="failure",
+            )
+            return jsonify({"error": f"Runtime setup failed: {exc}"}), 400
 
-        if not _is_local_port_open(cfg.showtimes.takeover.debug_port):
+        try:
+            port_is_open = _is_local_port_open(cfg.showtimes.takeover.debug_port)
+        except Exception as exc:
+            app.bot_state["status"] = "error"
+            _add_log(f"[error] Chrome port check failed ({type(exc).__name__}).")
+            _send_flow_discord_notification(
+                event_name=event.name,
+                event_url=event.url,
+                status="搶票失敗",
+                notification_kind="failure",
+            )
+            return jsonify({"error": f"Chrome port check failed: {exc}"}), 500
+
+        if not port_is_open:
+            app.bot_state["status"] = "error"
+            _add_log(
+                f"[error] Chrome debugging port {cfg.showtimes.takeover.debug_port} is not open."
+            )
+            _send_flow_discord_notification(
+                event_name=event.name,
+                event_url=event.url,
+                status="搶票失敗",
+                notification_kind="failure",
+            )
             return jsonify(
                 {"error": f"Chrome debugging port {cfg.showtimes.takeover.debug_port} is not open."}
             ), 400
@@ -419,35 +572,60 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
             )
         except Exception as exc:
             logger.exception("Failed to validate the current showtime before start")
+            app.bot_state["status"] = "error"
+            _add_log(
+                f"[error] Failed to validate the current showtime ({type(exc).__name__})."
+            )
+            _send_flow_discord_notification(
+                event_name=event.name,
+                event_url=event.url,
+                status="搶票失敗",
+                notification_kind="failure",
+            )
             return jsonify({"error": f"無法重新讀取目前秀泰場次，請稍後再試：{exc}"}), 502
 
-        current_showtimes = _normalize_showtime_options(current_payload)
-        fresh_showtime = None
-        if current_showtimes:
-            fresh_showtime = _resolve_fresh_showtime(
-                current_showtimes,
-                requested_option_id=selected_option_id,
-                requested_text=showtime_keyword,
+        try:
+            current_showtimes = _normalize_showtime_options(current_payload)
+            fresh_showtime = None
+            if current_showtimes:
+                fresh_showtime = _resolve_fresh_showtime(
+                    current_showtimes,
+                    requested_option_id=selected_option_id,
+                    requested_text=showtime_keyword,
+                )
+                if fresh_showtime is None:
+                    app.bot_state["status"] = "error"
+                    _add_log("[error] The selected showtime changed before takeover started.")
+                    _send_flow_discord_notification(
+                        event_name=event.name,
+                        event_url=event.url,
+                        status="搶票失敗",
+                        notification_kind="failure",
+                    )
+                    return jsonify(
+                        {"error": "目前頁面的場次已變更，請重新整理並重選場次。"}
+                    ), 409
+                showtime_keyword = fresh_showtime["text"]
+                selected_option_id = fresh_showtime["option_id"]
+                apply_overrides(
+                    cfg,
+                    event,
+                    showtime_keyword=showtime_keyword,
+                    presale_code=selected_option_id,
+                )
+        except Exception as exc:
+            app.bot_state["status"] = "error"
+            _add_log(f"[error] Showtime validation failed ({type(exc).__name__}).")
+            _send_flow_discord_notification(
+                event_name=event.name,
+                event_url=event.url,
+                status="搶票失敗",
+                notification_kind="failure",
             )
-            if fresh_showtime is None:
-                return jsonify(
-                    {"error": "目前頁面的場次已變更，請重新整理並重選場次。"}
-                ), 409
-            showtime_keyword = fresh_showtime["text"]
-            selected_option_id = fresh_showtime["option_id"]
-            apply_overrides(
-                cfg,
-                event,
-                showtime_keyword=showtime_keyword,
-                presale_code=selected_option_id,
-            )
+            return jsonify({"error": f"Showtime validation failed: {exc}"}), 502
 
-        app.bot_state["logs"].clear()
         app.bot_state["running"] = True
-        app.bot_state["mode"] = "takeover"
         app.bot_state["status"] = "running"
-        app.bot_state["discord_notification_status"] = "pending"
-        app.bot_state["discord_notification_sent"] = False
         _add_log(f"Event: {event.name}")
         _add_log(f"Showtime keyword: {cfg.showtimes.showtime_keyword or '(none)'}")
         if fresh_showtime is not None:
@@ -468,59 +646,44 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
                 asyncio.set_event_loop(loop)
                 bot = ShowtimesTakeoverFlow(cfg, event, session=session)
                 bot.set_status_callback(_status_callback)
-                app.bot_instance = bot
+                with notification_lock:
+                    if app.bot_state["status"] == "stopped":
+                        return
+                    app.bot_instance = bot
                 success = loop.run_until_complete(bot.run())
-                if app.bot_state["status"] != "stopped":
-                    app.bot_state["status"] = "success" if success else "error"
-                    _add_log(
-                        "Order submitted; reached payment page. Complete payment manually."
-                        if success
-                        else "Finished before reaching payment page."
-                    )
-                    if success and not app.bot_state["discord_notification_sent"]:
-                        active_webhook = str(app.bot_state["discord_webhook_url"] or "").strip()
-                        if active_webhook:
-                            try:
-                                notified = loop.run_until_complete(
-                                    send_discord(
-                                        webhook_url=active_webhook,
-                                        event_name=event.name,
-                                        url=event.url,
-                                        status="搶票成功",
-                                        platform="showtimes",
-                                    )
-                                )
-                                app.bot_state["discord_notification_sent"] = bool(notified)
-                                app.bot_state["discord_notification_status"] = (
-                                    "sent" if notified else "rejected"
-                                )
-                                _add_log(
-                                    "Discord payment-page notification sent."
-                                    if notified
-                                    else "Discord payment-page notification was rejected."
-                                )
-                            except Exception as notify_exc:
-                                app.bot_state["discord_notification_status"] = "failed"
-                                _add_log(
-                                    "Discord payment-page notification failed "
-                                    f"({type(notify_exc).__name__})."
-                                )
-                                logger.warning(
-                                    "Discord payment-page notification failed (%s)",
-                                    type(notify_exc).__name__,
-                                )
-                        else:
-                            app.bot_state["discord_notification_status"] = "not_configured"
-                    elif not success:
-                        app.bot_state["discord_notification_status"] = "not_sent"
+                with notification_lock:
+                    if app.bot_state["status"] != "stopped":
+                        app.bot_state["status"] = "success" if success else "error"
+                        _add_log(
+                            "Reached confirm order page. Continue manually; "
+                            "no payment control was clicked."
+                            if success
+                            else "Finished before reaching confirm order page."
+                        )
+                        _send_flow_discord_notification(
+                            event_name=event.name,
+                            event_url=event.url,
+                            status="搶票成功" if success else "搶票失敗",
+                            notification_kind="success" if success else "failure",
+                            loop=loop,
+                        )
             except Exception as exc:
-                if app.bot_state["status"] != "stopped":
-                    app.bot_state["status"] = "error"
+                with notification_lock:
+                    if app.bot_state["status"] != "stopped":
+                        app.bot_state["status"] = "error"
+                        _send_flow_discord_notification(
+                            event_name=event.name,
+                            event_url=event.url,
+                            status="搶票失敗",
+                            notification_kind="failure",
+                            loop=loop,
+                        )
                 _add_log(f"[error] {type(exc).__name__}: {exc}")
                 logger.exception("ShowTimes web worker failed")
             finally:
-                app.bot_state["running"] = False
-                app.bot_instance = None
+                with notification_lock:
+                    app.bot_state["running"] = False
+                    app.bot_instance = None
                 if bot is not None:
                     try:
                         loop.run_until_complete(bot.close())
@@ -529,19 +692,39 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
                 if not loop.is_closed():
                     loop.close()
 
-        app.bot_thread = threading.Thread(target=_run_bot, daemon=True)
-        app.bot_thread.start()
+        try:
+            app.bot_thread = threading.Thread(target=_run_bot, daemon=True)
+            app.bot_thread.start()
+        except Exception as exc:
+            app.bot_thread = None
+            app.bot_state["running"] = False
+            app.bot_state["status"] = "error"
+            _add_log(f"[error] Failed to start worker ({type(exc).__name__}).")
+            _send_flow_discord_notification(
+                event_name=event.name,
+                event_url=event.url,
+                status="搶票失敗",
+                notification_kind="failure",
+            )
+            return jsonify({"error": f"Failed to start worker: {exc}"}), 500
         return jsonify({"status": "started", "mode": "takeover"})
 
     @app.route("/api/stop", methods=["POST"])
     def api_stop():
-        if not app.bot_state["running"]:
-            return jsonify({"error": "Bot is not running"}), 400
-        app.bot_state["status"] = "stopped"
-        _add_log("Stop requested.")
-        if app.bot_instance:
+        with notification_lock:
+            if (
+                not app.bot_state["running"]
+                or app.bot_state["status"] != "running"
+            ):
+                return jsonify({"error": "Bot is not running"}), 400
+            app.bot_state["status"] = "stopped"
+            if app.bot_state["discord_notification_status"] == "pending":
+                app.bot_state["discord_notification_status"] = "not_sent"
+            _add_log("Stop requested.")
+            bot_instance = app.bot_instance
+        if bot_instance:
             try:
-                app.bot_instance.request_stop()
+                bot_instance.request_stop()
             except Exception:
                 logger.exception("Failed to request stop")
         return jsonify({"status": "stopping"})

@@ -918,11 +918,9 @@ def showtimes_takeover(
         try:
             success = await bot.run()
             if success:
-                click.echo(
-                    "ShowTimes order submitted and payment page reached; complete payment manually."
-                )
+                click.echo("ShowTimes takeover reached confirm order page; continue manually.")
             else:
-                click.echo("ShowTimes takeover ended before reaching the payment page.")
+                click.echo("ShowTimes takeover ended before reaching the confirm order page.")
         finally:
             await bot.close()
 
