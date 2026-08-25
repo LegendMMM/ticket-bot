@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+from pathlib import Path
+import sys
 import threading
 import time
-from pathlib import Path
 
 import pytest
 
@@ -65,6 +67,54 @@ def test_status_loads_dedicated_env_without_exposing_webhook(tmp_path):
     assert payload["discord_test_status"] == "not_tested"
     assert secret not in str(payload)
     assert "discord_webhook_url" not in payload
+
+
+def test_log_formatter_redacts_webhook_from_messages_and_exceptions():
+    secret = "https://discord.com/api/webhooks/example-id/private-token"
+    formatter = web_app._SecretRedactingFormatter("%(levelname)s %(message)s")
+    message_record = logging.LogRecord(
+        name="httpx",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="HTTP Request: POST %s",
+        args=(secret,),
+        exc_info=None,
+    )
+    message = formatter.format(message_record)
+
+    try:
+        raise RuntimeError(f"request failed for {secret}")
+    except RuntimeError:
+        exception_record = logging.LogRecord(
+            name="showtimes",
+            level=logging.ERROR,
+            pathname=__file__,
+            lineno=1,
+            msg="Discord delivery failed",
+            args=(),
+            exc_info=sys.exc_info(),
+        )
+    exception = formatter.format(exception_record)
+
+    assert secret not in message
+    assert secret not in exception
+    assert "private-token" not in message
+    assert "private-token" not in exception
+    assert "<redacted-discord-webhook>" in message
+    assert "<redacted-discord-webhook>" in exception
+
+
+def test_index_describes_payment_page_as_the_completion_boundary(tmp_path):
+    app = _make_app(tmp_path)
+
+    response = app.test_client().get("/")
+    body = response.get_data(as_text=True)
+
+    assert response.status_code == 200
+    assert "送出訂單並抵達付款頁後停止" in body
+    assert "付款需由你手動完成" in body
+    assert "已進入付款頁" in body
 
 
 def test_configure_discord_tests_persists_and_redacts(monkeypatch, tmp_path):
@@ -198,10 +248,12 @@ def test_late_discord_config_is_used_once_on_success(monkeypatch, tmp_path):
     assert notifications[0]["status"] == "Discord monitoring is ready"
     assert notifications[1]["event_name"] == "Late webhook"
     assert notifications[1]["platform"] == "showtimes"
+    assert notifications[1]["status"] == "搶票成功"
     status = client.get("/api/status").get_json()
     assert status["status"] == "success"
     assert status["discord_notification_sent"] is True
     assert status["discord_notification_status"] == "sent"
+    assert any("reached payment page" in item for item in status["logs"])
 
 
 def test_discord_failure_does_not_change_success(monkeypatch, tmp_path):

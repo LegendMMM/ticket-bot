@@ -30,6 +30,17 @@ def _make_bot() -> ShowtimesTakeoverFlow:
     return ShowtimesTakeoverFlow(cfg, event, session=SessionConfig())
 
 
+def _stub_successful_payment_handoff(monkeypatch, bot: ShowtimesTakeoverFlow) -> None:
+    async def fake_submit_confirm_order():
+        return "submitted"
+
+    async def fake_wait_for_payment_gateway():
+        return True
+
+    monkeypatch.setattr(bot, "_click_confirm_order_submit", fake_submit_confirm_order)
+    monkeypatch.setattr(bot, "_wait_for_payment_gateway", fake_wait_for_payment_gateway)
+
+
 @pytest.mark.asyncio
 async def test_read_showtime_options_connects_and_returns(monkeypatch):
     calls: list[str] = []
@@ -329,6 +340,7 @@ async def test_saved_event_restore_cancels_when_checkout_already_advanced(monkey
 @pytest.mark.asyncio
 async def test_presale_popup_is_closed_before_retrying_the_same_showtime(monkeypatch):
     bot = _make_bot()
+    _stub_successful_payment_handoff(monkeypatch, bot)
     event_url = "https://www.showtimes.com.tw/ticketing/selectEvents/91/12956?date="
     states = iter(
         [
@@ -725,6 +737,7 @@ async def test_wait_manual_seat_selection_clicks_next(monkeypatch):
 @pytest.mark.asyncio
 async def test_run_state_machine_happy_path(monkeypatch):
     bot = _make_bot()
+    _stub_successful_payment_handoff(monkeypatch, bot)
     events: list[str] = []
     states = iter(
         [
@@ -793,8 +806,9 @@ async def test_run_state_machine_happy_path(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_confirm_order_stops_before_clicking_any_popup(monkeypatch):
+async def test_confirm_order_uses_only_dedicated_submit_and_never_generic_handlers(monkeypatch):
     bot = _make_bot()
+    calls: list[str] = []
 
     async def fake_wait_page_ready(timeout: float = 1.5):  # noqa: ARG001
         return None
@@ -805,22 +819,37 @@ async def test_confirm_order_stops_before_clicking_any_popup(monkeypatch):
             "url": "https://www.showtimes.com.tw/ticketing/cart/confirmOrder",
         }
 
-    async def fail_if_clicked():
-        raise AssertionError("confirmOrder must stop before any confirmation click")
+    async def fake_submit_confirm_order():
+        calls.append("submit")
+        return "submitted"
+
+    async def fake_wait_for_payment_gateway():
+        calls.append("wait-payment")
+        return True
+
+    async def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("confirmOrder must not use any generic click, reload, or restore handler")
 
     monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
     monkeypatch.setattr(bot, "_read_state", fake_read_state)
-    monkeypatch.setattr(bot, "_click_popup_confirm", fail_if_clicked)
-    monkeypatch.setattr(bot, "_handle_no_seat_if_present", fail_if_clicked)
-    monkeypatch.setattr(bot, "_dismiss_presale_if_present", fail_if_clicked, raising=False)
+    monkeypatch.setattr(bot, "_click_confirm_order_submit", fake_submit_confirm_order)
+    monkeypatch.setattr(bot, "_wait_for_payment_gateway", fake_wait_for_payment_gateway)
+    monkeypatch.setattr(bot, "_click_popup_confirm", fail_if_called)
+    monkeypatch.setattr(bot, "_handle_no_seat_if_present", fail_if_called)
+    monkeypatch.setattr(bot, "_dismiss_presale_if_present", fail_if_called, raising=False)
+    monkeypatch.setattr(bot, "_click_next_button", fail_if_called)
+    monkeypatch.setattr(bot, "_reload_stale_event_page", fail_if_called)
+    monkeypatch.setattr(bot, "_reload_stale_seat_page", fail_if_called)
+    monkeypatch.setattr(bot, "_navigate_to_saved_event_page", fail_if_called)
 
     assert await bot._run_state_machine() is True
-    assert bot.last_success_info == "Reached ShowTimes confirm order page"
+    assert calls == ["submit", "wait-payment"]
 
 
 @pytest.mark.asyncio
 async def test_concessions_next_is_sent_only_once_while_navigation_is_pending(monkeypatch):
     bot = _make_bot()
+    _stub_successful_payment_handoff(monkeypatch, bot)
     states = iter(
         [
             {
@@ -873,6 +902,7 @@ async def test_concessions_next_is_sent_only_once_while_navigation_is_pending(mo
 @pytest.mark.asyncio
 async def test_concessions_next_can_retry_after_bounded_timeout(monkeypatch):
     bot = _make_bot()
+    _stub_successful_payment_handoff(monkeypatch, bot)
     bot._last_state = "select_concessions"
     bot._concessions_next_inflight = True
     bot._concessions_next_started_at = (
@@ -1017,6 +1047,7 @@ def test_seat_map_readiness_waits_for_hydration_or_rendered_map_chrome():
 @pytest.mark.asyncio
 async def test_no_seat_popup_reloads_and_stays_in_same_seat_checkout(monkeypatch):
     bot = _make_bot()
+    _stub_successful_payment_handoff(monkeypatch, bot)
     event_url = "https://www.showtimes.com.tw/ticketing/selectEvents/91/12956?date="
     states = iter(
         [
@@ -1082,6 +1113,7 @@ async def test_expired_seat_checkout_home_restores_saved_event_immediately(
     monkeypatch, home_state
 ):
     bot = _make_bot()
+    _stub_successful_payment_handoff(monkeypatch, bot)
     event_url = "https://www.showtimes.com.tw/ticketing/selectEvents/91/12956?date="
     bot._target_event_url = event_url
     states = iter(
@@ -1175,6 +1207,7 @@ def test_saved_event_navigation_js_blocks_every_active_checkout_route():
 @pytest.mark.asyncio
 async def test_unrelated_unknown_route_after_seat_does_not_restore(monkeypatch):
     bot = _make_bot()
+    _stub_successful_payment_handoff(monkeypatch, bot)
     bot._target_event_url = (
         "https://www.showtimes.com.tw/ticketing/selectEvents/91/12956?date="
     )
@@ -1228,6 +1261,7 @@ async def test_unrelated_unknown_route_after_seat_does_not_restore(monkeypatch):
 @pytest.mark.asyncio
 async def test_sold_out_event_popup_restores_when_button_returns_to_home(monkeypatch):
     bot = _make_bot()
+    _stub_successful_payment_handoff(monkeypatch, bot)
     event_url = "https://www.showtimes.com.tw/ticketing/selectEvents/91/12956?date="
     states = iter(
         [

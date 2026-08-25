@@ -6,6 +6,7 @@ import logging
 import os
 from collections import deque
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -37,6 +38,37 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_URL = "https://www.showtimes.com.tw/ticketing"
 DEFAULT_DEBUG_PORT = 9333
+_DISCORD_WEBHOOK_LOG_RE = re.compile(
+    r"https://(?:discord(?:app)?\.com|canary\.discord\.com|ptb\.discord\.com)"
+    r"/api/webhooks/[^\s\"'<>]+",
+    re.IGNORECASE,
+)
+
+
+def _redact_discord_webhooks(value: str) -> str:
+    return _DISCORD_WEBHOOK_LOG_RE.sub("<redacted-discord-webhook>", str(value or ""))
+
+
+class _SecretRedactingFormatter(logging.Formatter):
+    """Apply final-output redaction, including formatted exception text."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return _redact_discord_webhooks(super().format(record))
+
+
+def _configure_logging(log_path: Path) -> None:
+    formatter = _SecretRedactingFormatter(
+        "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+    )
+    handlers: list[logging.Handler] = [
+        logging.StreamHandler(),
+        logging.FileHandler(log_path, encoding="utf-8"),
+    ]
+    for handler in handlers:
+        handler.setFormatter(formatter)
+    logging.basicConfig(level=logging.INFO, handlers=handlers, force=True)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 def _normalize_showtime_options(payload) -> list[dict[str, str]]:
@@ -288,7 +320,7 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
             return jsonify({"error": "Discord test passed but saving failed"}), 500
 
         # Update the shared state after persistence so a running worker picks up
-        # the latest successfully tested URL when it reaches confirmOrder.
+        # the latest successfully tested URL when it reaches the payment page.
         app.bot_state["discord_webhook_url"] = webhook_url
         app.bot_state["discord_test_status"] = "sent"
         _add_log("Discord monitoring configured; test notification sent.")
@@ -440,7 +472,11 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
                 success = loop.run_until_complete(bot.run())
                 if app.bot_state["status"] != "stopped":
                     app.bot_state["status"] = "success" if success else "error"
-                    _add_log("Finished successfully." if success else "Finished without success.")
+                    _add_log(
+                        "Order submitted; reached payment page. Complete payment manually."
+                        if success
+                        else "Finished before reaching payment page."
+                    )
                     if success and not app.bot_state["discord_notification_sent"]:
                         active_webhook = str(app.bot_state["discord_webhook_url"] or "").strip()
                         if active_webhook:
@@ -450,10 +486,7 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
                                         webhook_url=active_webhook,
                                         event_name=event.name,
                                         url=event.url,
-                                        status=(
-                                            f"Seat available: {cfg.showtimes.showtime_keyword or '(selected showtime)'}, "
-                                            f"{event.ticket_count} ticket(s); reached order confirmation"
-                                        ),
+                                        status="搶票成功",
                                         platform="showtimes",
                                     )
                                 )
@@ -462,18 +495,18 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
                                     "sent" if notified else "rejected"
                                 )
                                 _add_log(
-                                    "Discord seat notification sent."
+                                    "Discord payment-page notification sent."
                                     if notified
-                                    else "Discord seat notification was rejected."
+                                    else "Discord payment-page notification was rejected."
                                 )
                             except Exception as notify_exc:
                                 app.bot_state["discord_notification_status"] = "failed"
                                 _add_log(
-                                    "Discord seat notification failed "
+                                    "Discord payment-page notification failed "
                                     f"({type(notify_exc).__name__})."
                                 )
                                 logger.warning(
-                                    "Discord seat notification failed (%s)",
+                                    "Discord payment-page notification failed (%s)",
                                     type(notify_exc).__name__,
                                 )
                         else:
@@ -527,14 +560,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     log_dir = Path(__file__).resolve().parent / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        handlers=[
-            logging.StreamHandler(),
-            logging.FileHandler(log_dir / "showtimes_web.log", encoding="utf-8"),
-        ],
-    )
+    _configure_logging(log_dir / "showtimes_web.log")
     args = _build_parser().parse_args()
     app = create_app(args.config)
     app.run(host=args.host, port=args.port, debug=False)

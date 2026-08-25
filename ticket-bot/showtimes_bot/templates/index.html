@@ -211,7 +211,7 @@
     <section class="hero">
       <div style="font-size:.78rem; letter-spacing:.14em; text-transform:uppercase; color:#8d5629; font-weight:700;">ShowTimes takeover-first</div>
       <h1>秀泰搶票 Web 控制台</h1>
-      <p>接管秀泰專用 Chrome 分頁後，鎖定指定場次、選票種，進入座位頁會立即搶可用連座並送出座位保留。</p>
+      <p>接管秀泰專用 Chrome 分頁後，鎖定指定場次、選票種與座位，送出訂單並抵達付款頁後停止；付款需由你手動完成。</p>
     </section>
 
     <div class="grid">
@@ -276,7 +276,8 @@
         </div>
 
         <label class="check"><input id="manual_seat_selection" type="checkbox">手動選位（不勾選＝主動快速搶可用座位）</label>
-        <label class="check"><input id="skip_concessions" type="checkbox" checked>自動略過加購頁</label>
+        <label class="check"><input id="skip_concessions" type="checkbox" checked>自動略過加購頁（之後仍會送出訂單並進入付款頁）</label>
+        <div class="hint">建議先在秀泰專用 Chrome 設好手機載具或發票愛心碼；若尚未設定，機器人會在發票選項安靜等待，設好後自動續跑。</div>
 
         <div class="field">
           <label for="discord_webhook_url">Discord 通知</label>
@@ -299,8 +300,8 @@
         <div class="status">
           <div class="dot" id="status_dot"></div>
           <div>
-            <div id="status_text">idle</div>
-            <div style="font-size:.82rem;color:var(--muted);" id="status_meta">waiting to start</div>
+            <div id="status_text">待命</div>
+            <div style="font-size:.82rem;color:var(--muted);" id="status_meta">等待開始</div>
           </div>
           <div class="mode" id="status_mode">mode: idle</div>
         </div>
@@ -359,9 +360,24 @@
 
     function renderStatus(data) {
       const status = String(data.status || "idle");
+      const statusLabels = {
+        idle: "待命",
+        running: "執行中",
+        success: "已進入付款頁",
+        error: "未完成",
+        stopped: "已停止",
+      };
+      const statusDetails = {
+        idle: "等待開始",
+        running: "正在執行搶票流程",
+        success: "訂單已送出，請在秀泰頁面手動完成付款",
+        error: "未抵達付款頁，請查看 Log",
+        stopped: "流程已停止",
+      };
       document.getElementById("status_dot").className = `dot ${status}`;
-      document.getElementById("status_text").textContent = status;
-      document.getElementById("status_meta").textContent = data.running ? "bot running" : "waiting to start";
+      document.getElementById("status_text").textContent = statusLabels[status] || status;
+      document.getElementById("status_meta").textContent = statusDetails[status]
+        || (data.running ? "正在執行搶票流程" : "等待開始");
       document.getElementById("status_mode").textContent = `mode: ${data.mode || "idle"}`;
       const configured = Boolean(data.discord_configured);
       const testStatus = String(data.discord_test_status || "not_tested");

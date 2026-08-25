@@ -34,9 +34,9 @@ async def _run_takeover(cfg: AppConfig, event: EventConfig, session: SessionConf
     try:
         success = await bot.run()
         if success:
-            print("[showtimes] Reached confirm order page.")
+            print("[showtimes] Order submitted; reached payment page. Complete payment manually.")
             return 0
-        print("[showtimes] Flow exited without reaching confirm order page.")
+        print("[showtimes] Flow exited before reaching payment page; order is not complete.")
         return 2
     finally:
         await bot.close()
