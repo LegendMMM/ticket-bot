@@ -1,0 +1,503 @@
+﻿<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ShowTimes Takeover Console</title>
+  <style>
+    :root {
+      --bg0: #eef2ec;
+      --bg1: #f7fbf5;
+      --ink: #1f2b22;
+      --muted: #5f7265;
+      --card: #ffffff;
+      --line: #d3ddcf;
+      --accent: #db6a2a;
+      --accent2: #f2a03d;
+      --ok: #1f9e61;
+      --err: #d34b4b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(1000px 400px at -10% -20%, #f6e6cf 0%, transparent 60%),
+        radial-gradient(900px 380px at 120% 0%, #dbe8d4 0%, transparent 60%),
+        linear-gradient(180deg, var(--bg1), var(--bg0));
+      color: var(--ink);
+      font-family: "Segoe UI", "Noto Sans TC", sans-serif;
+    }
+    .page {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 24px 16px 28px;
+    }
+    .hero {
+      padding: 20px;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: linear-gradient(130deg, #fff8ef, #f3f8f0);
+      box-shadow: 0 8px 24px rgba(40, 60, 40, 0.08);
+      margin-bottom: 16px;
+    }
+    .hero h1 {
+      margin: 6px 0 8px;
+      font-size: clamp(1.4rem, 3vw, 2.2rem);
+      color: #6a3d1f;
+    }
+    .hero p {
+      margin: 0;
+      color: var(--muted);
+      line-height: 1.65;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: minmax(420px, 620px) 1fr;
+      gap: 16px;
+    }
+    .card {
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: var(--card);
+      box-shadow: 0 8px 20px rgba(40, 60, 40, 0.08);
+      padding: 16px;
+    }
+    .card h2 {
+      margin: 0 0 10px;
+      font-size: 1.05rem;
+      color: #51321d;
+    }
+    .hint {
+      color: var(--muted);
+      font-size: 0.84rem;
+      line-height: 1.5;
+      margin-bottom: 12px;
+    }
+    .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .field {
+      margin-bottom: 11px;
+    }
+    .field label {
+      display: block;
+      margin: 0 0 5px;
+      font-size: 0.84rem;
+      color: var(--muted);
+    }
+    input, select, button {
+      font: inherit;
+    }
+    input, select {
+      width: 100%;
+      padding: 10px 11px;
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      background: #fdfefe;
+      color: var(--ink);
+    }
+    input:focus, select:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(219, 106, 42, 0.14);
+    }
+    .check {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 8px 0 12px;
+      color: #3a4a40;
+    }
+    .check input {
+      width: auto;
+      transform: scale(1.15);
+    }
+    .actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+    button {
+      border: 0;
+      border-radius: 999px;
+      padding: 10px 16px;
+      cursor: pointer;
+      font-weight: 700;
+    }
+    button:disabled {
+      cursor: not-allowed;
+      opacity: 0.5;
+    }
+    .btn-primary {
+      color: #fff;
+      background: linear-gradient(135deg, var(--accent), var(--accent2));
+    }
+    .btn-secondary {
+      color: #fff;
+      background: #5b6f62;
+    }
+    .btn-danger {
+      color: #fff;
+      background: #b54343;
+    }
+    .status {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #f8fbf8;
+      padding: 11px 12px;
+      margin-bottom: 12px;
+    }
+    .dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 99px;
+      background: #8ea098;
+      flex: 0 0 auto;
+    }
+    .dot.running { background: var(--accent); }
+    .dot.success { background: var(--ok); }
+    .dot.error { background: var(--err); }
+    .dot.stopped { background: #6b768f; }
+    .mode {
+      margin-left: auto;
+      font-size: 0.78rem;
+      color: var(--muted);
+      background: #edf4ec;
+      border-radius: 999px;
+      padding: 5px 10px;
+    }
+    .logs {
+      min-height: 520px;
+      max-height: 650px;
+      overflow: auto;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #0f1a13;
+      color: #d8efde;
+      font-family: "Cascadia Code", "Consolas", monospace;
+      font-size: 0.84rem;
+      line-height: 1.6;
+      padding: 10px;
+    }
+    .log-item { white-space: pre-wrap; word-break: break-word; }
+    .showtime-row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      align-items: center;
+    }
+    .discord-status {
+      margin-top: 8px;
+      color: var(--muted);
+      font-size: .84rem;
+      line-height: 1.5;
+    }
+    @media (max-width: 980px) {
+      .grid, .row, .showtime-row { grid-template-columns: 1fr; }
+      .actions { flex-direction: column; }
+      .actions button { width: 100%; }
+      .logs { min-height: 320px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <section class="hero">
+      <div style="font-size:.78rem; letter-spacing:.14em; text-transform:uppercase; color:#8d5629; font-weight:700;">ShowTimes takeover-first</div>
+      <h1>秀泰搶票 Web 控制台</h1>
+      <p>流程和你在威秀 takeover 用法一致：接管既有 Chrome 分頁，選場次、選票種、到座位頁等你手動選滿後自動下一步。</p>
+    </section>
+
+    <div class="grid">
+      <section class="card">
+        <h2>Takeover 設定</h2>
+        <div class="hint">先開啟 Chrome remote debugging，登入後停在秀泰購票流程頁，再按 Start Takeover。</div>
+
+        <div class="row">
+          <div class="field">
+            <label for="debug_port">Chrome Debug Port</label>
+            <input id="debug_port" type="number" min="1" step="1" value="9333">
+          </div>
+          <div class="field">
+            <label for="page_url_substring">Page URL Filter</label>
+            <input id="page_url_substring" type="text" value="showtimes.com.tw/ticketing">
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="event_name">Event Name</label>
+          <input id="event_name" type="text" value="ShowTimes Takeover">
+        </div>
+
+        <div class="field">
+          <label for="showtime_selector">Showtime</label>
+          <div class="showtime-row">
+            <select id="showtime_selector">
+              <option value="">Load showtimes first</option>
+            </select>
+            <button class="btn-secondary" id="btn-refresh-showtimes" type="button" onclick="loadShowtimes()">Refresh</button>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="field">
+            <label for="ticket_count">Ticket Count</label>
+            <select id="ticket_count">
+              <option value="1">1</option>
+              <option value="2" selected>2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+              <option value="5">5</option>
+              <option value="6">6</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="ticket_type">Ticket Type</label>
+            <select id="ticket_type">
+              <option value="full" selected>full</option>
+              <option value="student">student</option>
+              <option value="child">child</option>
+              <option value="senior">senior</option>
+              <option value="love">love</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="sale_time">Sale Time (optional)</label>
+          <input id="sale_time" type="text" placeholder="2026-04-12 12:00:00">
+        </div>
+
+        <label class="check"><input id="manual_seat_selection" type="checkbox" checked>手動選位（座位頁等待你選滿再下一步）</label>
+        <label class="check"><input id="skip_concessions" type="checkbox" checked>自動略過加購頁</label>
+
+        <div class="field">
+          <label for="discord_webhook_url">Discord 通知</label>
+          <div class="showtime-row">
+            <input id="discord_webhook_url" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/...">
+            <button class="btn-secondary" id="btn-discord" type="button" onclick="configureDiscord()">儲存並測試</button>
+          </div>
+          <div class="discord-status" id="discord_status">Webhook 尚未設定。成功後會儲存在秀泰專用 .env。</div>
+        </div>
+
+        <div class="actions">
+          <button class="btn-secondary" id="btn-launch" type="button" onclick="launchBrowser()">開啟秀泰 Chrome</button>
+          <button class="btn-primary" id="btn-start" type="button" onclick="startBot()">開始接手</button>
+          <button class="btn-danger" id="btn-stop" type="button" onclick="stopBot()" disabled>停止</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>狀態與 Log</h2>
+        <div class="status">
+          <div class="dot" id="status_dot"></div>
+          <div>
+            <div id="status_text">idle</div>
+            <div style="font-size:.82rem;color:var(--muted);" id="status_meta">waiting to start</div>
+          </div>
+          <div class="mode" id="status_mode">mode: idle</div>
+        </div>
+        <div class="logs" id="logs"><div class="log-item">Waiting for logs...</div></div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    let pollTimer = null;
+
+    function payloadFromForm() {
+      const select = document.getElementById("showtime_selector");
+      const opt = select.options[select.selectedIndex] || null;
+      return {
+        debug_port: Number(document.getElementById("debug_port").value || 9333),
+        page_url_substring: document.getElementById("page_url_substring").value.trim(),
+        event_name: document.getElementById("event_name").value.trim(),
+        selected_showtime_option_id: opt ? String(opt.value || "") : "",
+        selected_showtime_value: opt ? String(opt.dataset.value || opt.textContent || "") : "",
+        showtime_keyword: opt ? String(opt.dataset.value || opt.textContent || "") : "",
+        ticket_count: Number(document.getElementById("ticket_count").value || 2),
+        ticket_type: document.getElementById("ticket_type").value,
+        manual_seat_selection: document.getElementById("manual_seat_selection").checked,
+        skip_concessions: document.getElementById("skip_concessions").checked,
+        sale_time: document.getElementById("sale_time").value.trim(),
+      };
+    }
+
+    function escapeHtml(value) {
+      const div = document.createElement("div");
+      div.textContent = String(value || "");
+      return div.innerHTML;
+    }
+
+    function renderLogs(lines) {
+      const box = document.getElementById("logs");
+      if (!Array.isArray(lines) || lines.length === 0) {
+        box.innerHTML = '<div class="log-item">Waiting for logs...</div>';
+        return;
+      }
+      box.innerHTML = lines.map((line) => `<div class="log-item">${escapeHtml(line)}</div>`).join("");
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function setButtons(running) {
+      document.getElementById("btn-launch").disabled = running;
+      document.getElementById("btn-start").disabled = running;
+      document.getElementById("btn-refresh-showtimes").disabled = running;
+      document.getElementById("btn-discord").disabled = false;
+      document.getElementById("btn-stop").disabled = !running;
+    }
+
+    function renderStatus(data) {
+      const status = String(data.status || "idle");
+      document.getElementById("status_dot").className = `dot ${status}`;
+      document.getElementById("status_text").textContent = status;
+      document.getElementById("status_meta").textContent = data.running ? "bot running" : "waiting to start";
+      document.getElementById("status_mode").textContent = `mode: ${data.mode || "idle"}`;
+      const configured = Boolean(data.discord_configured);
+      const testStatus = String(data.discord_test_status || "not_tested");
+      const notifyStatus = String(data.discord_notification_status || "not_sent");
+      document.getElementById("discord_status").textContent = configured
+        ? `Webhook 已設定｜測試：${testStatus}｜成功通知：${notifyStatus}`
+        : `Webhook 尚未設定｜測試：${testStatus}｜成功通知：${notifyStatus}`;
+      renderLogs(data.logs || []);
+      setButtons(Boolean(data.running));
+    }
+
+    async function pollStatus() {
+      try {
+        const res = await fetch("/api/status");
+        const data = await res.json();
+        renderStatus(data);
+      } catch (_) {
+      }
+    }
+
+    function startPolling() {
+      if (pollTimer) clearInterval(pollTimer);
+      pollStatus();
+      pollTimer = setInterval(pollStatus, 1000);
+    }
+
+    async function launchBrowser() {
+      const port = Number(document.getElementById("debug_port").value || 9333);
+      const res = await fetch("/api/launch-handoff-browser", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ debug_port: port }),
+      });
+      const result = await res.json();
+      if (!res.ok) {
+        alert(result.error || "Launch browser failed");
+        return;
+      }
+      alert(result.message || "Browser launched");
+    }
+
+    async function loadShowtimes() {
+      const port = Number(document.getElementById("debug_port").value || 9333);
+      const page = document.getElementById("page_url_substring").value.trim();
+      const btn = document.getElementById("btn-refresh-showtimes");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/takeover/showtimes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ debug_port: port, page_url_substring: page }),
+        });
+        const result = await res.json();
+        const select = document.getElementById("showtime_selector");
+        select.innerHTML = "";
+        if (!res.ok) {
+          alert(result.error || "Failed to load showtimes");
+          select.innerHTML = '<option value="">No showtimes</option>';
+          return;
+        }
+        const list = Array.isArray(result.showtimes) ? result.showtimes : [];
+        if (!list.length) {
+          select.innerHTML = '<option value="">No showtimes found</option>';
+          return;
+        }
+        const placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.textContent = "Select showtime";
+        placeholder.dataset.value = "";
+        select.appendChild(placeholder);
+        list.forEach((item, idx) => {
+          const option = document.createElement("option");
+          option.value = String(item.option_id || idx);
+          option.dataset.value = String(item.value || item.text || "");
+          option.textContent = String(item.text || item.value || `showtime-${idx + 1}`);
+          select.appendChild(option);
+        });
+        if (select.options.length > 1) {
+          select.selectedIndex = 1;
+        }
+      } catch (error) {
+        alert(`Failed to load showtimes: ${error}`);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function startBot() {
+      const res = await fetch("/api/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payloadFromForm()),
+      });
+      const result = await res.json();
+      if (!res.ok) {
+        alert(result.error || "Start failed");
+        return;
+      }
+      startPolling();
+    }
+
+    async function configureDiscord() {
+      const button = document.getElementById("btn-discord");
+      const input = document.getElementById("discord_webhook_url");
+      const webhookUrl = input.value.trim();
+      button.disabled = true;
+      try {
+        const res = await fetch("/api/notifications/discord", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ webhook_url: webhookUrl }),
+        });
+        const result = await res.json();
+        if (!res.ok) {
+          alert(result.error || "Discord 測試失敗");
+          await pollStatus();
+          return;
+        }
+        input.value = "";
+        alert("Discord 測試通知已送出，並已啟用監控。");
+        await pollStatus();
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function stopBot() {
+      const res = await fetch("/api/stop", { method: "POST" });
+      const result = await res.json();
+      if (!res.ok) {
+        alert(result.error || "Stop failed");
+        return;
+      }
+    }
+
+    function init() {
+      startPolling();
+    }
+
+    init();
+  </script>
+</body>
+</html>

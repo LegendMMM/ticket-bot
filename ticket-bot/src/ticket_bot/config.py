@@ -143,7 +143,10 @@ class ShowtimesConfig:
     manual_seat_selection: bool = True
     skip_concessions: bool = True
     takeover: TakeoverConfig = field(
-        default_factory=lambda: TakeoverConfig(page_url_substring="showtimes.com.tw/ticketing")
+        default_factory=lambda: TakeoverConfig(
+            debug_port=9333,
+            page_url_substring="showtimes.com.tw/ticketing",
+        )
     )
     takeover_mode: bool = False
     attach_cdp_url: str = ""
@@ -424,6 +427,8 @@ def load_config(config_path: str = "config.yaml", env_path: str = ".env") -> App
     )
     if "enabled" not in showtimes_takeover_raw:
         showtimes_takeover_raw["enabled"] = showtimes_legacy_takeover_enabled
+    if "debug_port" not in showtimes_takeover_raw:
+        showtimes_takeover_raw["debug_port"] = 9333
     if not showtimes_takeover_raw.get("cdp_url"):
         showtimes_takeover_raw["cdp_url"] = (
             showtimes_raw.get("attach_cdp_url")

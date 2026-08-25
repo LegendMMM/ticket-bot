@@ -5,15 +5,18 @@
 - `tixcraft`
 - `kktix`
 - `vieshow`
+- `showtimes`
 - `Ticketmaster` 關鍵字監控
 
 目前專案同時提供：
 
 - CLI 指令
 - VieShow 專用 Web UI
+- ShowTimes 秀泰獨立 Web UI
 - Telegram / Discord Bot
 
 VieShow 的圖形介面說明請看 [README_VIESHOW.md](./README_VIESHOW.md)。
+秀泰獨立系統請看 [showtimes_bot/README.md](./showtimes_bot/README.md)。
 
 ## 快速開始
 
@@ -162,6 +165,7 @@ login      開啟登入頁
 monitor    Ticketmaster 關鍵字監控
 prepare    整理訓練資料
 run        啟動搶票
+showtimes-takeover  秀泰 CDP 接手流程
 watch      釋票監測
 web        啟動 VieShow Web UI
 ```
@@ -249,6 +253,10 @@ VIESHOW_ISHOW_PASSWORD=
 ### VieShow 要用哪份說明
 
 請直接看 [README_VIESHOW.md](./README_VIESHOW.md)。
+
+### 秀泰要怎麼啟動
+
+執行 `showtimes_bot\start_showtimes_web.bat`，再開啟 `http://127.0.0.1:5050`。完整說明請看 [showtimes_bot/README.md](./showtimes_bot/README.md)。
 
 ## 專案結構
 

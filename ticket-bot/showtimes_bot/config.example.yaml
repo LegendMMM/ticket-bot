@@ -1,0 +1,26 @@
+﻿# Copy this file to showtimes_bot/config.yaml and edit values.
+
+event:
+  name: "ShowTimes Demo"
+  url: "https://www.showtimes.com.tw/ticketing"
+  ticket_count: 2
+  date_keyword: "19:00"
+  sale_time: ""            # e.g. 2026-04-12 12:00:00
+  presale_code: ""         # optional showtime optionId
+
+showtimes:
+  showtime_keyword: "19:00"
+  ticket_type: "full"      # full / student / child / senior / love
+  manual_seat_selection: true
+  skip_concessions: true
+  takeover:
+    enabled: true
+    debug_port: 9333          # dedicated ShowTimes CDP port (VieShow uses 9222)
+    cdp_url: ""            # optional, if set it has higher priority
+    page_url_substring: "showtimes.com.tw/ticketing"
+
+session:
+  name: "showtimes-standalone"
+  user_data_dir: "./showtimes_bot/chrome_profile"
+  proxy_server: ""
+  cookie_file: ""

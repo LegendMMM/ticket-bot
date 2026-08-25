@@ -176,6 +176,8 @@ def test_load_config_defaults(tmp_path):
     assert cfg.kktix.enabled is False
     assert cfg.notifications.telegram.enabled is False
     assert cfg.proxy.enabled is False
+    assert cfg.showtimes.takeover.debug_port == 9333
+    assert cfg.showtimes.takeover.resolved_cdp_url() == "http://127.0.0.1:9333"
     # 無 sessions 設定 → 自動建立一個預設 session
     assert len(cfg.sessions) == 1
     assert cfg.sessions[0].name == "default"
