@@ -158,6 +158,29 @@ READ_TICKET_ROWS_JS = """
 """
 
 
+READ_AUTH_GATE_JS = """
+(() => {
+  const isVisible = (node) => {
+    if (!node) return false;
+    const rect = node.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const style = window.getComputedStyle(node);
+    return Boolean(style) && style.display !== "none" && style.visibility !== "hidden";
+  };
+  const password = Array.from(document.querySelectorAll("input[type='password']")).find(isVisible);
+  if (!password) return { active: false };
+  const scope = password.closest("form,[role='dialog'],.modal,[class*='dialog'],[class*='modal']")
+    || password.parentElement
+    || document.body;
+  const text = String(scope.innerText || scope.textContent || "").replace(/\\s+/g, " ").trim();
+  return {
+    active: /(登入|登錄|login|sign in)/i.test(text),
+    message: text.slice(0, 160),
+  };
+})()
+"""
+
+
 READ_SEAT_STATUS_JS = """
 (() => {
   const isVisible = (node) => {
@@ -405,6 +428,8 @@ class ShowtimesTakeoverFlow:
         self._last_state = ""
         self._last_wait_second: int | None = None
         self._last_seat_progress = ""
+        self._auth_gate_reported = False
+        self._ticket_rows_missing_reported = False
         self._ticket_quantity_done = False
         self._sale_time = _parse_sale_time(event.sale_time)
         self.last_success_info = ""
@@ -559,7 +584,6 @@ class ShowtimesTakeoverFlow:
     async def _set_ticket_quantity(self) -> bool:
         rows = list(await self.cdp.evaluate(READ_TICKET_ROWS_JS) or [])
         if not rows:
-            self._report("No ticket rows found.")
             return False
 
         ticket_type = str(self.config.showtimes.ticket_type or "full").strip() or "full"
@@ -698,7 +722,23 @@ class ShowtimesTakeoverFlow:
             if state == "select_ticket_types":
                 if not self._ticket_quantity_done:
                     self._ticket_quantity_done = await self._set_ticket_quantity()
+                    if not self._ticket_quantity_done:
+                        auth_gate = await self.cdp.evaluate(READ_AUTH_GATE_JS)
+                        if isinstance(auth_gate, dict) and auth_gate.get("active"):
+                            if not self._auth_gate_reported:
+                                self._auth_gate_reported = True
+                                self._report(
+                                    "ShowTimes login required. Complete login in the dedicated Chrome; "
+                                    "the flow will continue automatically."
+                                )
+                            await asyncio.sleep(1.0)
+                            continue
+                        self._auth_gate_reported = False
+                        if not self._ticket_rows_missing_reported:
+                            self._ticket_rows_missing_reported = True
+                            self._report("No ticket rows found; waiting for the page to finish loading.")
                 if self._ticket_quantity_done:
+                    self._ticket_rows_missing_reported = False
                     await self._click_next_button("ticket type")
                 await asyncio.sleep(0.08)
                 continue
@@ -785,6 +825,8 @@ class ShowtimesTakeoverFlow:
                 self._last_state = ""
                 self._ticket_quantity_done = False
                 self._last_seat_progress = ""
+                self._auth_gate_reported = False
+                self._ticket_rows_missing_reported = False
                 await asyncio.sleep(CDP_RECOVERY_DELAY_SECONDS)
         return False
 
