@@ -5,13 +5,13 @@ event:
   url: "https://www.showtimes.com.tw/ticketing"
   ticket_count: 2
   date_keyword: "19:00"
-  sale_time: ""            # e.g. 2026-04-12 12:00:00
+  sale_time: ""            # optional Taiwan time, e.g. 2026-08-26T12:00:00
   presale_code: ""         # optional showtime optionId
 
 showtimes:
   showtime_keyword: "19:00"
   ticket_type: "full"      # full / student / child / senior / love
-  manual_seat_selection: true
+  manual_seat_selection: false  # false = immediately select available seats and continue
   skip_concessions: true
   takeover:
     enabled: true

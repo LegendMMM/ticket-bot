@@ -211,13 +211,13 @@
     <section class="hero">
       <div style="font-size:.78rem; letter-spacing:.14em; text-transform:uppercase; color:#8d5629; font-weight:700;">ShowTimes takeover-first</div>
       <h1>秀泰搶票 Web 控制台</h1>
-      <p>流程和你在威秀 takeover 用法一致：接管既有 Chrome 分頁，選場次、選票種、到座位頁等你手動選滿後自動下一步。</p>
+      <p>接管秀泰專用 Chrome 分頁後，鎖定指定場次、選票種，進入座位頁會立即搶可用連座並送出座位保留。</p>
     </section>
 
     <div class="grid">
       <section class="card">
         <h2>Takeover 設定</h2>
-        <div class="hint">先開啟 Chrome remote debugging，登入後停在秀泰購票流程頁，再按 Start Takeover。</div>
+        <div class="hint">先登入秀泰並停在目標特別場的場次頁，再按 Start Takeover；指定場次尚未出現時不會誤點其他場。</div>
 
         <div class="row">
           <div class="field">
@@ -270,11 +270,12 @@
         </div>
 
         <div class="field">
-          <label for="sale_time">Sale Time (optional)</label>
-          <input id="sale_time" type="text" placeholder="2026-04-12 12:00:00">
+          <label for="sale_time">開賣時間（台灣時間，可留空）</label>
+          <input id="sale_time" type="datetime-local" step="1">
+          <div class="hint">留空時會依秀泰的未開賣提示持續重試；填寫時間只用來調整重試速度，不會只點一次。</div>
         </div>
 
-        <label class="check"><input id="manual_seat_selection" type="checkbox" checked>手動選位（座位頁等待你選滿再下一步）</label>
+        <label class="check"><input id="manual_seat_selection" type="checkbox">手動選位（不勾選＝主動快速搶可用座位）</label>
         <label class="check"><input id="skip_concessions" type="checkbox" checked>自動略過加購頁</label>
 
         <div class="field">
@@ -402,10 +403,18 @@
       alert(result.message || "Browser launched");
     }
 
-    async function loadShowtimes() {
+    async function loadShowtimes(forStart = false) {
       const port = Number(document.getElementById("debug_port").value || 9333);
       const page = document.getElementById("page_url_substring").value.trim();
       const btn = document.getElementById("btn-refresh-showtimes");
+      const select = document.getElementById("showtime_selector");
+      const current = select.options[select.selectedIndex] || null;
+      const previousOptionId = current && current.value
+        ? String(current.value || "")
+        : "";
+      const previousShowtime = current && current.value
+        ? String(current.dataset.value || current.textContent || "")
+        : "";
       btn.disabled = true;
       try {
         const res = await fetch("/api/takeover/showtimes", {
@@ -414,17 +423,16 @@
           body: JSON.stringify({ debug_port: port, page_url_substring: page }),
         });
         const result = await res.json();
-        const select = document.getElementById("showtime_selector");
         select.innerHTML = "";
         if (!res.ok) {
           alert(result.error || "Failed to load showtimes");
           select.innerHTML = '<option value="">No showtimes</option>';
-          return;
+          return false;
         }
         const list = Array.isArray(result.showtimes) ? result.showtimes : [];
         if (!list.length) {
           select.innerHTML = '<option value="">No showtimes found</option>';
-          return;
+          return false;
         }
         const placeholder = document.createElement("option");
         placeholder.value = "";
@@ -438,17 +446,33 @@
           option.textContent = String(item.text || item.value || `showtime-${idx + 1}`);
           select.appendChild(option);
         });
-        if (select.options.length > 1) {
+        const freshOptions = Array.from(select.options).slice(1);
+        const preserved = freshOptions.find(
+          (option) => String(option.value || "") === previousOptionId
+            && String(option.dataset.value || option.textContent || "") === previousShowtime
+        );
+        if (preserved) {
+          select.value = preserved.value;
+        } else if (list.length === 1 || !forStart) {
           select.selectedIndex = 1;
+        } else {
+          select.selectedIndex = 0;
         }
+        if (forStart && !select.value) {
+          alert("目前頁面的場次已變更，請先重新選擇要搶的時間。");
+          return false;
+        }
+        return true;
       } catch (error) {
         alert(`Failed to load showtimes: ${error}`);
+        return false;
       } finally {
         btn.disabled = false;
       }
     }
 
     async function startBot() {
+      if (!await loadShowtimes(true)) return;
       const res = await fetch("/api/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

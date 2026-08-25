@@ -5,6 +5,8 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 from showtimes_bot import web_app
 
 
@@ -42,6 +44,14 @@ def _wait_for_worker(app, timeout: float = 2.0) -> None:
     if app.bot_thread:
         app.bot_thread.join(timeout=timeout)
         assert not app.bot_thread.is_alive()
+
+
+@pytest.fixture(autouse=True)
+def _avoid_live_showtime_reads(monkeypatch):
+    async def no_current_showtimes(**_kwargs):
+        return []
+
+    monkeypatch.setattr(web_app, "read_showtime_options", no_current_showtimes)
 
 
 def test_status_loads_dedicated_env_without_exposing_webhook(tmp_path):
@@ -254,3 +264,69 @@ def test_worker_closes_flow_on_the_same_event_loop(monkeypatch, tmp_path):
     _wait_for_worker(app)
 
     assert loop_ids["run"] == loop_ids["close"]
+
+
+def test_start_replaces_stale_client_target_when_page_has_one_showtime(monkeypatch, tmp_path):
+    captured = {}
+
+    class FakeFlow:
+        def __init__(self, cfg, event, **_kwargs):
+            captured["showtime_keyword"] = cfg.showtimes.showtime_keyword
+            captured["option_id"] = event.presale_code
+
+        def set_status_callback(self, _callback):
+            pass
+
+        async def run(self):
+            return True
+
+        async def close(self):
+            pass
+
+    async def current_showtimes(**_kwargs):
+        return [{"optionId": "0", "text": "15:05", "value": "15:05"}]
+
+    monkeypatch.setattr(web_app, "ShowtimesTakeoverFlow", FakeFlow)
+    monkeypatch.setattr(web_app, "read_showtime_options", current_showtimes)
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    app = _make_app(tmp_path)
+
+    response = app.test_client().post(
+        "/api/start",
+        json={
+            "selected_showtime_option_id": "9",
+            "selected_showtime_value": "19:30",
+        },
+    )
+
+    assert response.status_code == 200
+    _wait_for_worker(app)
+    assert captured == {"showtime_keyword": "15:05", "option_id": "0"}
+    assert any(
+        "Fresh page showtime: option 0 / 15:05" in item
+        for item in app.bot_state["logs"]
+    )
+
+
+def test_start_rejects_stale_client_target_when_page_has_multiple_showtimes(monkeypatch, tmp_path):
+    async def current_showtimes(**_kwargs):
+        return [
+            {"optionId": "0", "text": "15:05", "value": "15:05"},
+            {"optionId": "1", "text": "18:30", "value": "18:30"},
+        ]
+
+    monkeypatch.setattr(web_app, "read_showtime_options", current_showtimes)
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    app = _make_app(tmp_path)
+
+    response = app.test_client().post(
+        "/api/start",
+        json={
+            "selected_showtime_option_id": "9",
+            "selected_showtime_value": "19:30",
+        },
+    )
+
+    assert response.status_code == 409
+    assert "重新整理並重選場次" in response.get_json()["error"]
+    assert app.bot_state["running"] is False

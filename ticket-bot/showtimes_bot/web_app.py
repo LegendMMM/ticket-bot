@@ -39,6 +39,57 @@ DEFAULT_URL = "https://www.showtimes.com.tw/ticketing"
 DEFAULT_DEBUG_PORT = 9333
 
 
+def _normalize_showtime_options(payload) -> list[dict[str, str]]:
+    normalized: list[dict[str, str]] = []
+    for item in list(payload or []):
+        if not isinstance(item, dict):
+            continue
+        raw_option_id = item.get("option_id")
+        if raw_option_id is None:
+            raw_option_id = item.get("optionId", "")
+        text = str(item.get("text") or item.get("value") or "").strip()
+        value = str(item.get("value") or item.get("text") or "").strip()
+        if not text and not value:
+            continue
+        normalized.append(
+            {
+                "option_id": str(raw_option_id).strip(),
+                "value": value,
+                "text": text,
+            }
+        )
+    return normalized
+
+
+def _resolve_fresh_showtime(
+    options: list[dict[str, str]],
+    *,
+    requested_option_id: str,
+    requested_text: str,
+) -> dict[str, str] | None:
+    """Resolve a client selection against the current page without guessing."""
+    option_id = requested_option_id.strip()
+    text = requested_text.strip()
+
+    exact = [
+        item
+        for item in options
+        if item["option_id"] == option_id and item["text"] == text
+    ]
+    if len(exact) == 1:
+        return exact[0]
+
+    matching_text = [item for item in options if text and item["text"] == text]
+    if len(matching_text) == 1:
+        return matching_text[0]
+
+    # A page with exactly one showtime is unambiguous even if an old Web tab
+    # submitted a stale option index or time label.
+    if len(options) == 1:
+        return options[0]
+    return None
+
+
 def _is_discord_webhook_url(value: str) -> bool:
     normalized = value.strip().lower()
     return normalized.startswith(
@@ -275,14 +326,7 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
         except Exception as exc:
             logger.exception("Failed to load showtimes")
             return jsonify({"error": f"Failed to read showtimes: {exc}"}), 500
-        normalized = [
-            {
-                "option_id": str(item.get("optionId", "")),
-                "value": str(item.get("value") or item.get("text") or ""),
-                "text": str(item.get("text") or item.get("value") or ""),
-            }
-            for item in list(payload or [])
-        ]
+        normalized = _normalize_showtime_options(payload)
         return jsonify(
             {
                 "debug_port": debug_port,
@@ -334,6 +378,38 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
                 {"error": f"Chrome debugging port {cfg.showtimes.takeover.debug_port} is not open."}
             ), 400
 
+        try:
+            current_payload = asyncio.run(
+                read_showtime_options(
+                    cdp_url=cfg.showtimes.takeover.resolved_cdp_url(),
+                    page_url_substring=cfg.showtimes.takeover.page_url_substring,
+                )
+            )
+        except Exception as exc:
+            logger.exception("Failed to validate the current showtime before start")
+            return jsonify({"error": f"無法重新讀取目前秀泰場次，請稍後再試：{exc}"}), 502
+
+        current_showtimes = _normalize_showtime_options(current_payload)
+        fresh_showtime = None
+        if current_showtimes:
+            fresh_showtime = _resolve_fresh_showtime(
+                current_showtimes,
+                requested_option_id=selected_option_id,
+                requested_text=showtime_keyword,
+            )
+            if fresh_showtime is None:
+                return jsonify(
+                    {"error": "目前頁面的場次已變更，請重新整理並重選場次。"}
+                ), 409
+            showtime_keyword = fresh_showtime["text"]
+            selected_option_id = fresh_showtime["option_id"]
+            apply_overrides(
+                cfg,
+                event,
+                showtime_keyword=showtime_keyword,
+                presale_code=selected_option_id,
+            )
+
         app.bot_state["logs"].clear()
         app.bot_state["running"] = True
         app.bot_state["mode"] = "takeover"
@@ -342,6 +418,11 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
         app.bot_state["discord_notification_sent"] = False
         _add_log(f"Event: {event.name}")
         _add_log(f"Showtime keyword: {cfg.showtimes.showtime_keyword or '(none)'}")
+        if fresh_showtime is not None:
+            _add_log(
+                "Fresh page showtime: "
+                f"option {fresh_showtime['option_id']} / {fresh_showtime['text']}"
+            )
         _add_log(f"Ticket type/count: {cfg.showtimes.ticket_type} x {event.ticket_count}")
         _add_log(f"Manual seat selection: {cfg.showtimes.manual_seat_selection}")
         _add_log(f"Skip concessions: {cfg.showtimes.skip_concessions}")
