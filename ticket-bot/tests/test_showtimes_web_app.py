@@ -118,6 +118,18 @@ def test_index_describes_confirm_order_as_the_completion_boundary(tmp_path):
     assert "流程通知" in body
 
 
+def test_index_has_persistent_timing_control_panel(tmp_path):
+    app = _make_app(tmp_path)
+
+    body = app.test_client().get("/").get_data(as_text=True)
+
+    assert "重試秒數設定" in body
+    assert "showtimes_takeover_timing_seconds_v1" in body
+    for field_name in web_app.SHOWTIMES_TIMING_DEFAULTS:
+        assert f'id="{field_name}"' in body
+        assert f"{field_name}:" in body
+
+
 def test_configure_discord_tests_persists_and_redacts(monkeypatch, tmp_path):
     calls = []
 
@@ -683,6 +695,45 @@ def test_worker_closes_flow_on_the_same_event_loop(monkeypatch, tmp_path):
     _wait_for_worker(app)
 
     assert loop_ids["run"] == loop_ids["close"]
+
+
+def test_start_applies_timing_controls_to_the_flow(monkeypatch, tmp_path):
+    captured = {}
+
+    class FakeFlow:
+        def __init__(self, cfg, _event, **_kwargs):
+            captured.update(
+                {
+                    key: getattr(cfg.showtimes, key)
+                    for key in web_app.SHOWTIMES_TIMING_DEFAULTS
+                }
+            )
+
+        def set_status_callback(self, _callback):
+            pass
+
+        async def run(self):
+            return True
+
+        async def close(self):
+            pass
+
+    requested = {
+        key: default + index + 0.25
+        for index, (key, default) in enumerate(
+            web_app.SHOWTIMES_TIMING_DEFAULTS.items()
+        )
+    }
+    monkeypatch.setattr(web_app, "ShowtimesTakeoverFlow", FakeFlow)
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    app = _make_app(tmp_path)
+
+    response = app.test_client().post("/api/start", json=requested)
+
+    assert response.status_code == 200
+    _wait_for_worker(app)
+    assert captured == requested
+    assert any("Timing seconds:" in item for item in app.bot_state["logs"])
 
 
 def test_start_replaces_stale_client_target_when_page_has_one_showtime(monkeypatch, tmp_path):

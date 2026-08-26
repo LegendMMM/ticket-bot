@@ -45,6 +45,7 @@ showtimes_bot\start_showtimes_web.bat
 - Web UI: `http://127.0.0.1:5050`
 - ShowTimes Chrome CDP: `127.0.0.1:9333`
 - Config: `showtimes_bot\config.yaml`
+- Retry timing: use the `重試秒數設定` panel at the bottom of the Web UI; values are applied on the next start and remembered by that browser.
 - Secret: `showtimes_bot\.env`
 - Browser profile: `%LOCALAPPDATA%\ticket-bot\showtimes-chrome-debug-profile`
 - Log: `showtimes_bot\logs\showtimes_web.log`

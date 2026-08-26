@@ -987,11 +987,12 @@ async def test_ticket_next_waits_full_30_seconds_after_submission_confirmation(m
 @pytest.mark.asyncio
 async def test_ticket_next_retries_once_after_30_seconds_without_navigation(monkeypatch):
     bot = _make_bot()
+    bot.timing.ticket_next_retry_seconds = 7.5
     bot._last_state = "select_ticket_types"
     bot._ticket_quantity_done = True
     bot._ticket_next_inflight = True
     bot._ticket_next_started_at = (
-        asyncio.get_running_loop().time() - flow_module.TICKET_NEXT_RETRY_SECONDS - 1
+        asyncio.get_running_loop().time() - bot.timing.ticket_next_retry_seconds - 1
     )
     states = iter(
         [

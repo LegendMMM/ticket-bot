@@ -27,6 +27,7 @@ if str(SRC) not in sys.path:
 from ticket_bot.showtimes_takeover import ShowtimesTakeoverFlow, read_showtime_options  # noqa: E402
 from ticket_bot.notifications.discord import send_discord  # noqa: E402
 from showtimes_bot.runtime import (  # noqa: E402
+    SHOWTIMES_TIMING_DEFAULTS,
     apply_overrides,
     as_bool,
     as_int,
@@ -510,6 +511,11 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
                 cfg.showtimes.skip_concessions,
             )
             sale_time = str(data.get("sale_time") or event.sale_time).strip()
+            timing_overrides = {
+                key: data[key]
+                for key in SHOWTIMES_TIMING_DEFAULTS
+                if key in data
+            }
             apply_overrides(
                 cfg,
                 event,
@@ -522,6 +528,7 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
                 skip_concessions=skip_concessions,
                 sale_time=sale_time,
                 presale_code=selected_option_id,
+                timing_overrides=timing_overrides,
             )
             event.name = event_name
         except Exception as exc:
@@ -636,6 +643,18 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
         _add_log(f"Ticket type/count: {cfg.showtimes.ticket_type} x {event.ticket_count}")
         _add_log(f"Manual seat selection: {cfg.showtimes.manual_seat_selection}")
         _add_log(f"Skip concessions: {cfg.showtimes.skip_concessions}")
+        _add_log(
+            "Timing seconds: "
+            f"presale={cfg.showtimes.presale_far_retry_seconds:g}/"
+            f"{cfg.showtimes.presale_near_retry_seconds:g}/"
+            f"{cfg.showtimes.presale_rush_retry_seconds:g}, "
+            f"no-seat={cfg.showtimes.seat_release_retry_seconds:g}, "
+            f"seat-refresh={cfg.showtimes.seat_stale_refresh_seconds:g}, "
+            f"event-restore={cfg.showtimes.event_restore_retry_seconds:g}, "
+            f"ticket-submit={cfg.showtimes.ticket_next_retry_seconds:g}, "
+            f"concessions={cfg.showtimes.concessions_next_retry_seconds:g}, "
+            f"cdp-recovery={cfg.showtimes.cdp_recovery_delay_seconds:g}"
+        )
         _add_log(f"Attach CDP: {cfg.showtimes.takeover.resolved_cdp_url()}")
         _add_log(f"Page filter: {cfg.showtimes.takeover.page_url_substring}")
 

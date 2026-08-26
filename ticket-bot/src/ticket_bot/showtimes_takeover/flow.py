@@ -1242,6 +1242,7 @@ class ShowtimesTakeoverFlow:
         self.config = config
         self.event = event
         self.session = session
+        self.timing = config.showtimes
         self.cdp = CDPTakeoverEngine(auto_accept_dialogs=False)
         self._status_callback: Callable[[str], None] | None = None
         self._stop_requested = False
@@ -1337,11 +1338,11 @@ class ShowtimesTakeoverFlow:
             self._last_wait_second = second
             self._report(f"Sale opens in about {second}s; keeping the target showtime warm.")
         if seconds_left <= PRESALE_RUSH_WINDOW_SECONDS:
-            delay = PRESALE_RUSH_RETRY_SECONDS
+            delay = self.timing.presale_rush_retry_seconds
         elif seconds_left <= PRESALE_NEAR_WINDOW_SECONDS:
-            delay = PRESALE_NEAR_RETRY_SECONDS
+            delay = self.timing.presale_near_retry_seconds
         else:
-            delay = PRESALE_FAR_RETRY_SECONDS
+            delay = self.timing.presale_far_retry_seconds
         await asyncio.sleep(delay)
         return True
 
@@ -1595,7 +1596,8 @@ class ShowtimesTakeoverFlow:
         loop = asyncio.get_running_loop()
         if (
             self._event_restore_inflight
-            and loop.time() - self._event_restore_started_at < EVENT_RESTORE_RETRY_SECONDS
+            and loop.time() - self._event_restore_started_at
+            < self.timing.event_restore_retry_seconds
         ):
             return True
 
@@ -1789,7 +1791,8 @@ class ShowtimesTakeoverFlow:
                 self._seat_unavailable_since = now
             elif (
                 selected_count == 0
-                and now - self._seat_unavailable_since >= SEAT_STALE_REFRESH_SECONDS
+                and now - self._seat_unavailable_since
+                >= self.timing.seat_stale_refresh_seconds
             ):
                 self._seat_unavailable_since = now
                 await self._reload_stale_seat_page()
@@ -1830,9 +1833,9 @@ class ShowtimesTakeoverFlow:
             no_seat_action = await self._handle_no_seat_if_present()
             if no_seat_action:
                 retry_delay = (
-                    SEAT_STALE_REFRESH_SECONDS
+                    self.timing.seat_stale_refresh_seconds
                     if no_seat_action == "reload-seat"
-                    else SEAT_RELEASE_RETRY_SECONDS
+                    else self.timing.seat_release_retry_seconds
                 )
                 await asyncio.sleep(retry_delay)
                 return True
@@ -1923,7 +1926,7 @@ class ShowtimesTakeoverFlow:
                 )
 
             if await self._resume_saved_event_page(state, current_url):
-                await asyncio.sleep(PRESALE_RUSH_RETRY_SECONDS)
+                await asyncio.sleep(self.timing.presale_rush_retry_seconds)
                 continue
 
             if state not in {
@@ -1947,9 +1950,9 @@ class ShowtimesTakeoverFlow:
                     self._queue_event_restore()
                     await self._reload_stale_event_page()
                 retry_delay = (
-                    SEAT_STALE_REFRESH_SECONDS
+                    self.timing.seat_stale_refresh_seconds
                     if no_seat_action == "reload-seat"
-                    else SEAT_RELEASE_RETRY_SECONDS
+                    else self.timing.seat_release_retry_seconds
                 )
                 await asyncio.sleep(retry_delay)
                 continue
@@ -1993,12 +1996,13 @@ class ShowtimesTakeoverFlow:
                     if (
                         self._ticket_next_inflight
                         and asyncio.get_running_loop().time() - self._ticket_next_started_at
-                        >= TICKET_NEXT_RETRY_SECONDS
+                        >= self.timing.ticket_next_retry_seconds
                     ):
                         self._ticket_next_inflight = False
                         self._ticket_next_started_at = 0.0
                         self._report(
-                            "Ticket-page next did not advance after 30 seconds; "
+                            "Ticket-page next did not advance after "
+                            f"{self.timing.ticket_next_retry_seconds:g} seconds; "
                             "retrying once it is enabled."
                         )
                     if not self._ticket_next_inflight:
@@ -2020,7 +2024,7 @@ class ShowtimesTakeoverFlow:
                 if (
                     self._concessions_next_inflight
                     and asyncio.get_running_loop().time() - self._concessions_next_started_at
-                    >= CONCESSIONS_NEXT_RETRY_SECONDS
+                    >= self.timing.concessions_next_retry_seconds
                 ):
                     self._concessions_next_inflight = False
                     self._concessions_next_started_at = 0.0
@@ -2102,7 +2106,7 @@ class ShowtimesTakeoverFlow:
                 self._last_seat_progress = ""
                 self._auth_gate_reported = False
                 self._ticket_rows_missing_reported = False
-                await asyncio.sleep(CDP_RECOVERY_DELAY_SECONDS)
+                await asyncio.sleep(self.timing.cdp_recovery_delay_seconds)
         return False
 
 

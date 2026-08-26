@@ -142,6 +142,15 @@ class ShowtimesConfig:
     ticket_type: str = "full"  # full / student / child / senior / love
     manual_seat_selection: bool = True
     skip_concessions: bool = True
+    presale_far_retry_seconds: float = 1.0
+    presale_near_retry_seconds: float = 0.2
+    presale_rush_retry_seconds: float = 0.05
+    seat_release_retry_seconds: float = 0.2
+    seat_stale_refresh_seconds: float = 1.0
+    event_restore_retry_seconds: float = 2.0
+    ticket_next_retry_seconds: float = 30.0
+    concessions_next_retry_seconds: float = 45.0
+    cdp_recovery_delay_seconds: float = 1.0
     takeover: TakeoverConfig = field(
         default_factory=lambda: TakeoverConfig(
             debug_port=9333,

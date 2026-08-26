@@ -198,8 +198,30 @@
       font-size: .84rem;
       line-height: 1.5;
     }
+    .timing-card {
+      margin-top: 16px;
+    }
+    .timing-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .timing-group {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #f8fbf8;
+      padding: 12px;
+    }
+    .timing-group h3 {
+      margin: 0 0 10px;
+      color: #51321d;
+      font-size: .92rem;
+    }
+    .timing-group .field:last-child {
+      margin-bottom: 0;
+    }
     @media (max-width: 980px) {
-      .grid, .row, .showtime-row { grid-template-columns: 1fr; }
+      .grid, .row, .showtime-row, .timing-grid { grid-template-columns: 1fr; }
       .actions { flex-direction: column; }
       .actions button { width: 100%; }
       .logs { min-height: 320px; }
@@ -307,10 +329,115 @@
         <div class="logs" id="logs"><div class="log-item">Waiting for logs...</div></div>
       </section>
     </div>
+
+    <section class="card timing-card">
+      <h2>重試秒數設定</h2>
+      <div class="hint">按「開始接手」時套用，並自動記住在這個瀏覽器。執行中會鎖定；數字越小請求越頻繁，最低限制為 0.05 秒。</div>
+      <div class="timing-grid">
+        <div class="timing-group">
+          <h3>尚未開賣</h3>
+          <div class="field">
+            <label for="presale_far_retry_seconds">一般等待（秒）</label>
+            <input class="timing-input" id="presale_far_retry_seconds" type="number" min="0.05" max="600" step="0.05" value="1">
+          </div>
+          <div class="field">
+            <label for="presale_near_retry_seconds">接近開賣等待（秒）</label>
+            <input class="timing-input" id="presale_near_retry_seconds" type="number" min="0.05" max="600" step="0.05" value="0.2">
+          </div>
+          <div class="field">
+            <label for="presale_rush_retry_seconds">開賣瞬間等待（秒）</label>
+            <input class="timing-input" id="presale_rush_retry_seconds" type="number" min="0.05" max="600" step="0.05" value="0.05">
+          </div>
+        </div>
+
+        <div class="timing-group">
+          <h3>場次與座位</h3>
+          <div class="field">
+            <label for="seat_release_retry_seconds">無位置重刷等待（秒）</label>
+            <input class="timing-input" id="seat_release_retry_seconds" type="number" min="0.05" max="600" step="0.05" value="0.2">
+          </div>
+          <div class="field">
+            <label for="seat_stale_refresh_seconds">座位頁重整等待（秒）</label>
+            <input class="timing-input" id="seat_stale_refresh_seconds" type="number" min="0.05" max="600" step="0.05" value="1">
+          </div>
+          <div class="field">
+            <label for="event_restore_retry_seconds">跳回主畫面恢復等待（秒）</label>
+            <input class="timing-input" id="event_restore_retry_seconds" type="number" min="0.05" max="600" step="0.05" value="2">
+          </div>
+        </div>
+
+        <div class="timing-group">
+          <h3>送出與連線</h3>
+          <div class="field">
+            <label for="ticket_next_retry_seconds">票種送出後等待（秒）</label>
+            <input class="timing-input" id="ticket_next_retry_seconds" type="number" min="0.05" max="600" step="0.05" value="30">
+          </div>
+          <div class="field">
+            <label for="concessions_next_retry_seconds">加購頁送出後等待（秒）</label>
+            <input class="timing-input" id="concessions_next_retry_seconds" type="number" min="0.05" max="600" step="0.05" value="45">
+          </div>
+          <div class="field">
+            <label for="cdp_recovery_delay_seconds">Chrome 斷線重連等待（秒）</label>
+            <input class="timing-input" id="cdp_recovery_delay_seconds" type="number" min="0.05" max="600" step="0.05" value="1">
+          </div>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn-secondary" id="btn-reset-timings" type="button" onclick="resetTimingSettings()">恢復預設秒數</button>
+      </div>
+    </section>
   </div>
 
   <script>
     let pollTimer = null;
+    const timingDefaults = {
+      presale_far_retry_seconds: 1,
+      presale_near_retry_seconds: 0.2,
+      presale_rush_retry_seconds: 0.05,
+      seat_release_retry_seconds: 0.2,
+      seat_stale_refresh_seconds: 1,
+      event_restore_retry_seconds: 2,
+      ticket_next_retry_seconds: 30,
+      concessions_next_retry_seconds: 45,
+      cdp_recovery_delay_seconds: 1,
+    };
+    const timingStorageKey = "showtimes_takeover_timing_seconds_v1";
+
+    function timingPayloadFromForm() {
+      return Object.fromEntries(Object.entries(timingDefaults).map(([key, fallback]) => {
+        const value = Number(document.getElementById(key).value);
+        return [key, Number.isFinite(value) ? value : fallback];
+      }));
+    }
+
+    function saveTimingSettings() {
+      try {
+        localStorage.setItem(timingStorageKey, JSON.stringify(timingPayloadFromForm()));
+      } catch (_) {
+      }
+    }
+
+    function loadTimingSettings() {
+      let saved = {};
+      try {
+        saved = JSON.parse(localStorage.getItem(timingStorageKey) || "{}") || {};
+      } catch (_) {
+      }
+      Object.entries(timingDefaults).forEach(([key, fallback]) => {
+        const value = Number(saved[key]);
+        document.getElementById(key).value = Number.isFinite(value) ? value : fallback;
+      });
+      document.querySelectorAll(".timing-input").forEach((input) => {
+        input.addEventListener("change", saveTimingSettings);
+      });
+    }
+
+    function resetTimingSettings() {
+      Object.entries(timingDefaults).forEach(([key, value]) => {
+        document.getElementById(key).value = value;
+      });
+      saveTimingSettings();
+    }
 
     function payloadFromForm() {
       const select = document.getElementById("showtime_selector");
@@ -330,6 +457,7 @@
         manual_seat_selection: document.getElementById("manual_seat_selection").checked,
         skip_concessions: document.getElementById("skip_concessions").checked,
         sale_time: document.getElementById("sale_time").value.trim(),
+        ...timingPayloadFromForm(),
       };
     }
 
@@ -355,6 +483,10 @@
       document.getElementById("btn-refresh-showtimes").disabled = running;
       document.getElementById("btn-discord").disabled = false;
       document.getElementById("btn-stop").disabled = !running;
+      document.getElementById("btn-reset-timings").disabled = running;
+      document.querySelectorAll(".timing-input").forEach((input) => {
+        input.disabled = running;
+      });
     }
 
     function renderStatus(data) {
@@ -536,6 +668,7 @@
     }
 
     function init() {
+      loadTimingSettings();
       startPolling();
     }
 

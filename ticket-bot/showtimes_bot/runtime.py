@@ -7,6 +7,21 @@ import yaml
 from ticket_bot.config import AppConfig, EventConfig, SessionConfig, ShowtimesConfig, TakeoverConfig
 
 
+SHOWTIMES_TIMING_DEFAULTS = {
+    "presale_far_retry_seconds": 1.0,
+    "presale_near_retry_seconds": 0.2,
+    "presale_rush_retry_seconds": 0.05,
+    "seat_release_retry_seconds": 0.2,
+    "seat_stale_refresh_seconds": 1.0,
+    "event_restore_retry_seconds": 2.0,
+    "ticket_next_retry_seconds": 30.0,
+    "concessions_next_retry_seconds": 45.0,
+    "cdp_recovery_delay_seconds": 1.0,
+}
+MIN_TIMING_SECONDS = 0.05
+MAX_TIMING_SECONDS = 600.0
+
+
 def as_int(value: object, default: int) -> int:
     try:
         return int(value)
@@ -25,6 +40,14 @@ def as_bool(value: object, default: bool) -> bool:
     if text in {"0", "false", "no", "off"}:
         return False
     return default
+
+
+def as_seconds(value: object, default: float) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        parsed = float(default)
+    return min(MAX_TIMING_SECONDS, max(MIN_TIMING_SECONDS, parsed))
 
 
 def load_yaml(path: Path) -> dict:
@@ -52,11 +75,16 @@ def build_runtime_objects(raw: dict) -> tuple[AppConfig, EventConfig, SessionCon
     )
 
     showtime_keyword = str(showtimes_raw.get("showtime_keyword") or "").strip()
+    timing_values = {
+        key: as_seconds(showtimes_raw.get(key), default)
+        for key, default in SHOWTIMES_TIMING_DEFAULTS.items()
+    }
     showtimes = ShowtimesConfig(
         showtime_keyword=showtime_keyword,
         ticket_type=str(showtimes_raw.get("ticket_type") or "full").strip() or "full",
         manual_seat_selection=as_bool(showtimes_raw.get("manual_seat_selection"), True),
         skip_concessions=as_bool(showtimes_raw.get("skip_concessions"), True),
+        **timing_values,
         takeover=takeover,
         takeover_mode=bool(takeover.enabled),
         attach_cdp_url=takeover.resolved_cdp_url(),
@@ -105,6 +133,7 @@ def apply_overrides(
     skip_concessions: bool | None = None,
     sale_time: str | None = None,
     presale_code: str | None = None,
+    timing_overrides: dict[str, object] | None = None,
 ) -> None:
     if debug_port is not None:
         cfg.showtimes.takeover.debug_port = int(debug_port)
@@ -135,6 +164,10 @@ def apply_overrides(
 
     if presale_code is not None:
         event.presale_code = str(presale_code).strip()
+
+    for key, default in SHOWTIMES_TIMING_DEFAULTS.items():
+        if timing_overrides is not None and key in timing_overrides:
+            setattr(cfg.showtimes, key, as_seconds(timing_overrides[key], default))
 
     cfg.showtimes.takeover.enabled = True
     cfg.showtimes.takeover_mode = True
