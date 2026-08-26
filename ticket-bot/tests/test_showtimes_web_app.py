@@ -125,6 +125,7 @@ def test_index_has_persistent_timing_control_panel(tmp_path):
 
     assert "重試秒數設定" in body
     assert "showtimes_takeover_timing_seconds_v1" in body
+    assert "showtimes_takeover_timing_seconds_v2" in body
     for field_name in web_app.SHOWTIMES_TIMING_DEFAULTS:
         assert f'id="{field_name}"' in body
         assert f"{field_name}:" in body
@@ -734,6 +735,7 @@ def test_start_applies_timing_controls_to_the_flow(monkeypatch, tmp_path):
     _wait_for_worker(app)
     assert captured == requested
     assert any("Timing seconds:" in item for item in app.bot_state["logs"])
+    assert any("ticket-scan=" in item for item in app.bot_state["logs"])
 
 
 def test_start_replaces_stale_client_target_when_page_has_one_showtime(monkeypatch, tmp_path):

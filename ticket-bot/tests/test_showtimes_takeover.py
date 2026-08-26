@@ -1153,7 +1153,7 @@ async def test_ticket_no_seat_warning_retries_on_next_one_second_scan(monkeypatc
 
     assert await bot._run_state_machine() is True
     assert next_calls == ["ticket type"]
-    assert sleeps == [1.0, 1.0]
+    assert sleeps == [0.2, 0.2]
 
 
 @pytest.mark.asyncio

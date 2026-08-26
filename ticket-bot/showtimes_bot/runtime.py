@@ -14,7 +14,7 @@ SHOWTIMES_TIMING_DEFAULTS = {
     "seat_release_retry_seconds": 0.2,
     "seat_stale_refresh_seconds": 1.0,
     "event_restore_retry_seconds": 2.0,
-    "ticket_status_scan_seconds": 1.0,
+    "ticket_status_scan_seconds": 0.2,
     "ticket_next_retry_seconds": 30.0,
     "concessions_next_retry_seconds": 45.0,
     "cdp_recovery_delay_seconds": 1.0,

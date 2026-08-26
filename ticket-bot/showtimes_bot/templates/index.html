@@ -370,7 +370,7 @@
           <h3>送出與連線</h3>
           <div class="field">
             <label for="ticket_status_scan_seconds">票種結果掃描（秒）</label>
-            <input class="timing-input" id="ticket_status_scan_seconds" type="number" min="0.05" max="600" step="0.05" value="1">
+            <input class="timing-input" id="ticket_status_scan_seconds" type="number" min="0.05" max="600" step="0.05" value="0.2">
           </div>
           <div class="field">
             <label for="ticket_next_retry_seconds">票種送出後等待（秒）</label>
@@ -401,12 +401,13 @@
       seat_release_retry_seconds: 0.2,
       seat_stale_refresh_seconds: 1,
       event_restore_retry_seconds: 2,
-      ticket_status_scan_seconds: 1,
+      ticket_status_scan_seconds: 0.2,
       ticket_next_retry_seconds: 30,
       concessions_next_retry_seconds: 45,
       cdp_recovery_delay_seconds: 1,
     };
-    const timingStorageKey = "showtimes_takeover_timing_seconds_v1";
+    const timingStorageKey = "showtimes_takeover_timing_seconds_v2";
+    const legacyTimingStorageKey = "showtimes_takeover_timing_seconds_v1";
 
     function timingPayloadFromForm() {
       return Object.fromEntries(Object.entries(timingDefaults).map(([key, fallback]) => {
@@ -425,7 +426,10 @@
     function loadTimingSettings() {
       let saved = {};
       try {
-        saved = JSON.parse(localStorage.getItem(timingStorageKey) || "{}") || {};
+        const current = localStorage.getItem(timingStorageKey);
+        const legacy = localStorage.getItem(legacyTimingStorageKey);
+        saved = JSON.parse(current || legacy || "{}") || {};
+        if (!current) saved.ticket_status_scan_seconds = timingDefaults.ticket_status_scan_seconds;
       } catch (_) {
       }
       Object.entries(timingDefaults).forEach(([key, fallback]) => {
@@ -435,6 +439,7 @@
       document.querySelectorAll(".timing-input").forEach((input) => {
         input.addEventListener("change", saveTimingSettings);
       });
+      saveTimingSettings();
     }
 
     function resetTimingSettings() {

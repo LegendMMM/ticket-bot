@@ -651,6 +651,7 @@ def create_app(config_path: str = "showtimes_bot/config.yaml") -> Flask:
             f"no-seat={cfg.showtimes.seat_release_retry_seconds:g}, "
             f"seat-refresh={cfg.showtimes.seat_stale_refresh_seconds:g}, "
             f"event-restore={cfg.showtimes.event_restore_retry_seconds:g}, "
+            f"ticket-scan={cfg.showtimes.ticket_status_scan_seconds:g}, "
             f"ticket-submit={cfg.showtimes.ticket_next_retry_seconds:g}, "
             f"concessions={cfg.showtimes.concessions_next_retry_seconds:g}, "
             f"cdp-recovery={cfg.showtimes.cdp_recovery_delay_seconds:g}"
