@@ -1293,6 +1293,7 @@ class ShowtimesTakeoverFlow:
         self._ticket_quantity_done = False
         self._ticket_next_inflight = False
         self._ticket_next_started_at = 0.0
+        self._ticket_popup_confirmed = False
         self._concessions_next_inflight = False
         self._concessions_next_started_at = 0.0
         self._sale_time = _parse_sale_time(event.sale_time)
@@ -1938,6 +1939,7 @@ class ShowtimesTakeoverFlow:
                 self._ticket_quantity_done = False
                 self._ticket_next_inflight = False
                 self._ticket_next_started_at = 0.0
+                self._ticket_popup_confirmed = False
             if state != "select_concessions":
                 self._concessions_next_inflight = False
                 self._concessions_next_started_at = 0.0
@@ -1987,6 +1989,7 @@ class ShowtimesTakeoverFlow:
                 if no_seat_action in {"retry-ticket", "wait-ticket"}:
                     self._ticket_next_inflight = False
                     self._ticket_next_started_at = 0.0
+                    self._ticket_popup_confirmed = False
                     await asyncio.sleep(self.timing.ticket_status_scan_seconds)
                     continue
                 if no_seat_action == "dismiss-event" and state == "select_events":
@@ -1999,14 +2002,14 @@ class ShowtimesTakeoverFlow:
                 )
                 await asyncio.sleep(retry_delay)
                 continue
-            popup_confirmed = await self._click_popup_confirm()
-            if (
-                popup_confirmed
-                and state == "select_ticket_types"
-                and self._ticket_next_inflight
-            ):
+            popup_confirmed = False
+            if state != "select_ticket_types" or not self._ticket_popup_confirmed:
+                popup_confirmed = await self._click_popup_confirm()
+            if popup_confirmed and state == "select_ticket_types":
                 # The confirmation is the actual order-submission boundary. Start the
                 # retry cooldown here so a slow response gets the full quiet window.
+                self._ticket_next_inflight = True
+                self._ticket_popup_confirmed = True
                 self._ticket_next_started_at = asyncio.get_running_loop().time()
 
             if state == "select_events":
@@ -2043,6 +2046,7 @@ class ShowtimesTakeoverFlow:
                     ):
                         self._ticket_next_inflight = False
                         self._ticket_next_started_at = 0.0
+                        self._ticket_popup_confirmed = False
                         self._report(
                             "Ticket-page next did not advance after "
                             f"{self.timing.ticket_next_retry_seconds:g} seconds; "
@@ -2051,6 +2055,7 @@ class ShowtimesTakeoverFlow:
                     if not self._ticket_next_inflight:
                         self._ticket_next_inflight = await self._click_next_button("ticket type")
                         if self._ticket_next_inflight:
+                            self._ticket_popup_confirmed = False
                             self._ticket_next_started_at = asyncio.get_running_loop().time()
                 await asyncio.sleep(self.timing.ticket_status_scan_seconds)
                 continue
@@ -2144,6 +2149,7 @@ class ShowtimesTakeoverFlow:
                 self._ticket_quantity_done = False
                 self._ticket_next_inflight = False
                 self._ticket_next_started_at = 0.0
+                self._ticket_popup_confirmed = False
                 self._concessions_next_inflight = False
                 self._concessions_next_started_at = 0.0
                 self._last_seat_progress = ""

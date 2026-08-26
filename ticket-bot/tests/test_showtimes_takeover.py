@@ -985,6 +985,66 @@ async def test_ticket_next_waits_full_30_seconds_after_submission_confirmation(m
 
 
 @pytest.mark.asyncio
+async def test_ticket_confirmation_is_clicked_only_once_while_waiting(monkeypatch):
+    bot = _make_bot()
+    bot._last_state = "select_ticket_types"
+    bot._ticket_quantity_done = True
+    bot._ticket_next_inflight = True
+    bot._ticket_next_started_at = asyncio.get_running_loop().time()
+    states = iter(
+        [
+            {
+                "state": "select_ticket_types",
+                "url": "https://www.showtimes.com.tw/ticketing/cart/selectTicketTypes/4759500",
+            },
+            {
+                "state": "select_ticket_types",
+                "url": "https://www.showtimes.com.tw/ticketing/cart/selectTicketTypes/4759500",
+            },
+            {
+                "state": "select_ticket_types",
+                "url": "https://www.showtimes.com.tw/ticketing/cart/selectTicketTypes/4759500",
+            },
+            {
+                "state": "confirm_order",
+                "url": "https://www.showtimes.com.tw/ticketing/cart/confirmOrder",
+            },
+        ]
+    )
+    popup_calls = 0
+
+    async def fake_wait_page_ready(timeout: float = 1.5):  # noqa: ARG001
+        return None
+
+    async def fake_read_state():
+        return next(states)
+
+    async def fake_popup():
+        nonlocal popup_calls
+        popup_calls += 1
+        return True
+
+    async def fake_no_seat():
+        return ""
+
+    async def fail_next(_step_name: str):
+        raise AssertionError("Ticket next must not repeat before the timeout")
+
+    async def fake_sleep(_value: float):
+        return None
+
+    monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
+    monkeypatch.setattr(bot, "_read_state", fake_read_state)
+    monkeypatch.setattr(bot, "_click_popup_confirm", fake_popup)
+    monkeypatch.setattr(bot, "_handle_no_seat_if_present", fake_no_seat)
+    monkeypatch.setattr(bot, "_click_next_button", fail_next)
+    monkeypatch.setattr("ticket_bot.showtimes_takeover.flow.asyncio.sleep", fake_sleep)
+
+    assert await bot._run_state_machine() is True
+    assert popup_calls == 1
+
+
+@pytest.mark.asyncio
 async def test_ticket_next_retries_once_after_30_seconds_without_navigation(monkeypatch):
     bot = _make_bot()
     bot.timing.ticket_next_retry_seconds = 7.5
