@@ -774,7 +774,7 @@ READ_NO_SEAT_OK_BUTTON_JS = """
     if (!style) return false;
     return style.display !== "none" && style.visibility !== "hidden";
   };
-  const noSeatPattern = /(\\u5ea7\\u4f4d\\u5df2\\u6eff|\\u5df2\\u6eff\\u5ea7|\\u5ea7\\u4f4d\\u6578\\u4e0d\\u8db3|\\u53ef\\u9078\\u64c7\\u7684\\u5ea7\\u4f4d\\u6578\\u4e0d\\u8db3|\\u7121\\u53ef\\u7528\\u5ea7\\u4f4d|\\u6c92\\u6709\\u53ef\\u7528\\u5ea7\\u4f4d|\\u76ee\\u524d\\u6c92\\u6709\\u53ef\\u9078\\u5ea7\\u4f4d|\\u66ab\\u6642\\u9396\\u5b9a|\\u672c\\u5834\\u6b21\\u5df2\\u552e\\u5b8c|\\u8acb\\u9078\\u64c7\\u5176\\u4ed6\\u5834\\u6b21|sold out|fully booked|not enough seats?|insufficient seats?|no seats? available)/i;
+  const noSeatPattern = /(\\u5ea7\\u4f4d\\u5df2\\u6eff|\\u5df2\\u6eff\\u5ea7|\\u5ea7\\u4f4d\\u6578\\u4e0d\\u8db3|\\u53ef\\u9078\\u64c7\\u7684\\u5ea7\\u4f4d\\u6578\\u4e0d\\u8db3|\\u7121\\u53ef\\u7528\\u5ea7\\u4f4d|\\u6c92\\u6709\\u53ef\\u7528\\u5ea7\\u4f4d|\\u76ee\\u524d\\u6c92\\u6709\\u53ef\\u9078\\u5ea7\\u4f4d|\\u66ab\\u6642\\u9396\\u5b9a|\\u672c\\u5834\\u6b21\\u5df2\\u552e\\u5b8c|\\u8ca9\\u552e\\u5b8c\\u7562|\\u8ca9\\u8ce3\\u5b8c\\u7562|\\u91cd\\u65b0\\u9078\\u53d6\\u7968\\u7a2e|\\u8acb\\u9078\\u64c7\\u5176\\u4ed6\\u5834\\u6b21|sold out|fully booked|not enough seats?|insufficient seats?|no seats? available)/i;
   const dialogSelectors = ".swal2-popup,.swal2-container,.modal.show,[role='dialog'],.ui-dialog,[class*='popup'],[class*='dialog']";
   const scope = Array.from(document.querySelectorAll(dialogSelectors))
     .find((node) => isVisible(node) && noSeatPattern.test(textOf(node)));
@@ -800,7 +800,9 @@ READ_NO_SEAT_OK_BUTTON_JS = """
         return { node, label, semanticClose, nearTopRight, distance };
       })
       .filter((item) => item.semanticClose || item.nearTopRight)
-      .sort((left, right) => Number(right.semanticClose) - Number(left.semanticClose) || left.distance - right.distance);
+      .sort((left, right) => Number(right.nearTopRight) - Number(left.nearTopRight)
+        || Number(right.semanticClose) - Number(left.semanticClose)
+        || left.distance - right.distance);
     const close = candidates[0];
     if (!close) return { detected: true, action: "wait-ticket", message };
     close.node.click();

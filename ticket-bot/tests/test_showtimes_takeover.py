@@ -1249,6 +1249,7 @@ def test_no_seat_popup_on_ticket_page_closes_without_returning_to_events():
 
     assert "isTicketPage" in script
     assert "nearTopRight" in script
+    assert "Number(right.nearTopRight) - Number(left.nearTopRight)" in script
     assert 'action: "retry-ticket"' in script
     assert script.index('action: "retry-ticket"') < script.index("let best = null")
 
@@ -1261,6 +1262,9 @@ def test_no_seat_popup_on_ticket_page_closes_without_returning_to_events():
         r"\u76ee\u524d\u6c92\u6709\u53ef\u9078\u5ea7\u4f4d",  # 目前沒有可選座位
         r"\u66ab\u6642\u9396\u5b9a",  # 暫時鎖定
         r"\u672c\u5834\u6b21\u5df2\u552e\u5b8c",  # 本場次已售完
+        r"\u8ca9\u552e\u5b8c\u7562",  # 販售完畢
+        r"\u8ca9\u8ce3\u5b8c\u7562",  # 販賣完畢
+        r"\u91cd\u65b0\u9078\u53d6\u7968\u7a2e",  # 重新選取票種
         "sold out",
     ],
 )
