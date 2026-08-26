@@ -1039,6 +1039,87 @@ async def test_ticket_next_retries_once_after_30_seconds_without_navigation(monk
 
 
 @pytest.mark.asyncio
+async def test_ticket_no_seat_warning_retries_on_next_one_second_scan(monkeypatch):
+    bot = _make_bot()
+    bot._last_state = "select_ticket_types"
+    bot._ticket_quantity_done = True
+    bot._ticket_next_inflight = True
+    bot._ticket_next_started_at = asyncio.get_running_loop().time()
+    states = iter(
+        [
+            {
+                "state": "select_ticket_types",
+                "url": "https://www.showtimes.com.tw/ticketing/cart/selectTicketTypes/4759500",
+            },
+            {
+                "state": "select_ticket_types",
+                "url": "https://www.showtimes.com.tw/ticketing/cart/selectTicketTypes/4759500",
+            },
+            {
+                "state": "confirm_order",
+                "url": "https://www.showtimes.com.tw/ticketing/cart/confirmOrder",
+            },
+        ]
+    )
+    no_seat_results = iter(["retry-ticket", ""])
+    next_calls: list[str] = []
+    sleeps: list[float] = []
+
+    async def fake_wait_page_ready(timeout: float = 1.5):  # noqa: ARG001
+        return None
+
+    async def fake_read_state():
+        return next(states)
+
+    async def fake_no_seat():
+        return next(no_seat_results)
+
+    async def fake_next(step_name: str):
+        next_calls.append(step_name)
+        return True
+
+    async def fake_popup():
+        return False
+
+    async def fake_sleep(value: float):
+        sleeps.append(value)
+
+    monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
+    monkeypatch.setattr(bot, "_read_state", fake_read_state)
+    monkeypatch.setattr(bot, "_handle_no_seat_if_present", fake_no_seat)
+    monkeypatch.setattr(bot, "_click_next_button", fake_next)
+    monkeypatch.setattr(bot, "_click_popup_confirm", fake_popup)
+    monkeypatch.setattr("ticket_bot.showtimes_takeover.flow.asyncio.sleep", fake_sleep)
+
+    assert await bot._run_state_machine() is True
+    assert next_calls == ["ticket type"]
+    assert sleeps == [1.0, 1.0]
+
+
+@pytest.mark.asyncio
+async def test_ticket_no_seat_handler_reports_closed_warning(monkeypatch):
+    bot = _make_bot()
+    reports: list[str] = []
+
+    async def fake_evaluate(expr: str):
+        assert expr == flow_module.READ_NO_SEAT_OK_BUTTON_JS
+        return {
+            "detected": True,
+            "action": "retry-ticket",
+            "clicked": True,
+            "label": "close",
+        }
+
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+    monkeypatch.setattr(bot, "_report", reports.append)
+
+    assert await bot._handle_no_seat_if_present() == "retry-ticket"
+    assert reports == [
+        "Ticket submission found the no-seat warning; closed it and will retry now."
+    ]
+
+
+@pytest.mark.asyncio
 async def test_no_seat_popup_on_seat_page_reloads_without_clicking_return(monkeypatch):
     bot = _make_bot()
     bot._seat_checkout_active = True
@@ -1101,6 +1182,15 @@ def test_no_seat_popup_branches_to_reload_before_clicking_action_button():
 
     assert 'action: "reload-seat"' in script
     assert script.index('action: "reload-seat"') < script.index("best.node.click()")
+
+
+def test_no_seat_popup_on_ticket_page_closes_without_returning_to_events():
+    script = flow_module.READ_NO_SEAT_OK_BUTTON_JS
+
+    assert "isTicketPage" in script
+    assert "nearTopRight" in script
+    assert 'action: "retry-ticket"' in script
+    assert script.index('action: "retry-ticket"') < script.index("let best = null")
 
 
 @pytest.mark.parametrize(

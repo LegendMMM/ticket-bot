@@ -757,7 +757,10 @@ READ_NO_SEAT_OK_BUTTON_JS = """
 (() => {
   const pathname = String(location.pathname || "");
   if (/\\/ticketing\\/cart\\/confirmOrder/i.test(pathname)) return null;
-  if (!(/\\/ticketing\\/selectEvents\\//i.test(pathname) || /\\/ticketing\\/cart\\/selectSeats\\/?$/i.test(pathname))) {
+  const isEventPage = /\\/ticketing\\/selectEvents\\//i.test(pathname);
+  const isTicketPage = /\\/ticketing\\/cart\\/selectTicketTypes\\//i.test(pathname);
+  const isSeatPage = /\\/ticketing\\/cart\\/selectSeats\\/?$/i.test(pathname);
+  if (!(isEventPage || isTicketPage || isSeatPage)) {
     return null;
   }
   const textOf = (node) => String((node && (node.innerText || node.textContent || node.value)) || "")
@@ -778,8 +781,36 @@ READ_NO_SEAT_OK_BUTTON_JS = """
   if (!scope) return null;
 
   const message = textOf(scope);
-  if (/\\/ticketing\\/cart\\/selectSeats\\/?$/i.test(pathname)) {
+  if (isSeatPage) {
     return { detected: true, action: "reload-seat", message };
+  }
+
+  if (isTicketPage) {
+    const scopeRect = scope.getBoundingClientRect();
+    const candidates = Array.from(scope.querySelectorAll("button,a,[role='button']"))
+      .filter((node) => isVisible(node) && !node.disabled && node.getAttribute("aria-disabled") !== "true")
+      .map((node) => {
+        const rect = node.getBoundingClientRect();
+        const label = textOf(node);
+        const aria = String(node.getAttribute("aria-label") || "");
+        const className = String(node.className || "");
+        const semanticClose = /(close|dismiss|關閉|取消|^×$|^x$)/i.test(`${label} ${aria} ${className}`);
+        const nearTopRight = rect.left >= scopeRect.right - 110 && rect.top <= scopeRect.top + 110;
+        const distance = Math.abs(rect.right - scopeRect.right) + Math.abs(rect.top - scopeRect.top);
+        return { node, label, semanticClose, nearTopRight, distance };
+      })
+      .filter((item) => item.semanticClose || item.nearTopRight)
+      .sort((left, right) => Number(right.semanticClose) - Number(left.semanticClose) || left.distance - right.distance);
+    const close = candidates[0];
+    if (!close) return { detected: true, action: "wait-ticket", message };
+    close.node.click();
+    return {
+      detected: true,
+      action: "retry-ticket",
+      clicked: true,
+      label: close.label || "close",
+      message,
+    };
   }
 
   let best = null;
@@ -1659,6 +1690,13 @@ class ShowtimesTakeoverFlow:
                 f"({payload.get('label') or 'confirm'})."
             )
             return action
+        if action == "retry-ticket" and payload.get("clicked"):
+            self._report(
+                "Ticket submission found the no-seat warning; closed it and will retry now."
+            )
+            return action
+        if action == "wait-ticket":
+            return action
         return ""
 
     async def _click_next_button(self, step_name: str) -> bool:
@@ -1946,6 +1984,11 @@ class ShowtimesTakeoverFlow:
             if no_seat_action:
                 self._seat_next_inflight = False
                 self._seat_next_started_at = 0.0
+                if no_seat_action in {"retry-ticket", "wait-ticket"}:
+                    self._ticket_next_inflight = False
+                    self._ticket_next_started_at = 0.0
+                    await asyncio.sleep(self.timing.ticket_status_scan_seconds)
+                    continue
                 if no_seat_action == "dismiss-event" and state == "select_events":
                     self._queue_event_restore()
                     await self._reload_stale_event_page()
@@ -2009,7 +2052,7 @@ class ShowtimesTakeoverFlow:
                         self._ticket_next_inflight = await self._click_next_button("ticket type")
                         if self._ticket_next_inflight:
                             self._ticket_next_started_at = asyncio.get_running_loop().time()
-                await asyncio.sleep(0.08)
+                await asyncio.sleep(self.timing.ticket_status_scan_seconds)
                 continue
 
             if state == "select_seats":
