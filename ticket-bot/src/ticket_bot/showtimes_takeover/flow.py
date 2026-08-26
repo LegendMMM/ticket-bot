@@ -28,7 +28,7 @@ EVENT_RESTORE_RETRY_SECONDS = 2.0
 SHOWTIME_RETRY_DELAY_SECONDS = SEAT_RELEASE_RETRY_SECONDS
 CDP_RECOVERY_DELAY_SECONDS = 1.0
 CDP_MAX_RECOVERY_ATTEMPTS = 3
-TICKET_NEXT_RETRY_SECONDS = 5.0
+TICKET_NEXT_RETRY_SECONDS = 30.0
 CONCESSIONS_NEXT_RETRY_SECONDS = 45.0
 RECOVERABLE_CDP_ERRORS = (CDPError, EOFError, ConnectionError, asyncio.IncompleteReadError)
 
@@ -1953,7 +1953,15 @@ class ShowtimesTakeoverFlow:
                 )
                 await asyncio.sleep(retry_delay)
                 continue
-            await self._click_popup_confirm()
+            popup_confirmed = await self._click_popup_confirm()
+            if (
+                popup_confirmed
+                and state == "select_ticket_types"
+                and self._ticket_next_inflight
+            ):
+                # The confirmation is the actual order-submission boundary. Start the
+                # retry cooldown here so a slow response gets the full quiet window.
+                self._ticket_next_started_at = asyncio.get_running_loop().time()
 
             if state == "select_events":
                 if not await self._wait_for_sale_window():
@@ -1989,7 +1997,10 @@ class ShowtimesTakeoverFlow:
                     ):
                         self._ticket_next_inflight = False
                         self._ticket_next_started_at = 0.0
-                        self._report("Ticket-page next did not advance; retrying once it is enabled.")
+                        self._report(
+                            "Ticket-page next did not advance after 30 seconds; "
+                            "retrying once it is enabled."
+                        )
                     if not self._ticket_next_inflight:
                         self._ticket_next_inflight = await self._click_next_button("ticket type")
                         if self._ticket_next_inflight:
