@@ -2022,7 +2022,22 @@ class ShowtimesTakeoverFlow:
                 continue
 
             if state == "select_ticket_types":
-                if not self._ticket_quantity_done:
+                if (
+                    self._ticket_next_inflight
+                    and asyncio.get_running_loop().time() - self._ticket_next_started_at
+                    >= self.timing.ticket_next_retry_seconds
+                ):
+                    self._ticket_next_inflight = False
+                    self._ticket_next_started_at = 0.0
+                    self._ticket_popup_confirmed = False
+                    self._report(
+                        "Ticket-page next did not advance after "
+                        f"{self.timing.ticket_next_retry_seconds:g} seconds; "
+                        "retrying once it is enabled."
+                    )
+                # A rejected attempt can reset quantities without changing the URL.
+                # Revalidate before every submission, but never mutate an inflight one.
+                if not self._ticket_next_inflight:
                     self._ticket_quantity_done = await self._set_ticket_quantity()
                     if not self._ticket_quantity_done:
                         auth_gate = await self.cdp.evaluate(READ_AUTH_GATE_JS)
@@ -2041,19 +2056,6 @@ class ShowtimesTakeoverFlow:
                             self._report("No ticket rows found; waiting for the page to finish loading.")
                 if self._ticket_quantity_done:
                     self._ticket_rows_missing_reported = False
-                    if (
-                        self._ticket_next_inflight
-                        and asyncio.get_running_loop().time() - self._ticket_next_started_at
-                        >= self.timing.ticket_next_retry_seconds
-                    ):
-                        self._ticket_next_inflight = False
-                        self._ticket_next_started_at = 0.0
-                        self._ticket_popup_confirmed = False
-                        self._report(
-                            "Ticket-page next did not advance after "
-                            f"{self.timing.ticket_next_retry_seconds:g} seconds; "
-                            "retrying once it is enabled."
-                        )
                     if not self._ticket_next_inflight:
                         self._ticket_next_inflight = await self._click_next_button("ticket type")
                         if self._ticket_next_inflight:

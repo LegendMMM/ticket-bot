@@ -1084,9 +1084,13 @@ async def test_ticket_next_retries_once_after_30_seconds_without_navigation(monk
     async def fake_no_seat():
         return ""
 
+    async def fake_set_quantity():
+        return True
+
     async def fake_sleep(_value: float):
         return None
 
+    monkeypatch.setattr(bot, "_set_ticket_quantity", fake_set_quantity)
     monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
     monkeypatch.setattr(bot, "_read_state", fake_read_state)
     monkeypatch.setattr(bot, "_click_next_button", fake_next)
@@ -1099,7 +1103,7 @@ async def test_ticket_next_retries_once_after_30_seconds_without_navigation(monk
 
 
 @pytest.mark.asyncio
-async def test_ticket_no_seat_warning_retries_on_next_one_second_scan(monkeypatch):
+async def test_ticket_no_seat_warning_retries_on_next_configured_scan(monkeypatch):
     bot = _make_bot()
     bot._last_state = "select_ticket_types"
     bot._ticket_quantity_done = True
@@ -1141,9 +1145,13 @@ async def test_ticket_no_seat_warning_retries_on_next_one_second_scan(monkeypatc
     async def fake_popup():
         return False
 
+    async def fake_set_quantity():
+        return True
+
     async def fake_sleep(value: float):
         sleeps.append(value)
 
+    monkeypatch.setattr(bot, "_set_ticket_quantity", fake_set_quantity)
     monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
     monkeypatch.setattr(bot, "_read_state", fake_read_state)
     monkeypatch.setattr(bot, "_handle_no_seat_if_present", fake_no_seat)
@@ -1154,6 +1162,68 @@ async def test_ticket_no_seat_warning_retries_on_next_one_second_scan(monkeypatc
     assert await bot._run_state_machine() is True
     assert next_calls == ["ticket type"]
     assert sleeps == [0.2, 0.2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trigger", ["idle", "no-seat", "timeout"])
+async def test_ticket_revalidates_reset_quantity_before_resubmission(monkeypatch, trigger):
+    bot = _make_bot()
+    bot._last_state = "select_ticket_types"
+    bot._ticket_quantity_done = True
+    bot._ticket_next_inflight = trigger != "idle"
+    bot._ticket_next_started_at = (
+        asyncio.get_running_loop().time() - bot.timing.ticket_next_retry_seconds - 1
+    )
+    bot._ticket_popup_confirmed = trigger != "idle"
+    quantity = 0  # The site reset the row without changing the page URL.
+    ticket_state = {
+        "state": "select_ticket_types",
+        "url": "https://www.showtimes.com.tw/ticketing/cart/selectTicketTypes/123",
+    }
+    states = iter(
+        [ticket_state] * (2 if trigger == "no-seat" else 1)
+        + [{"state": "confirm_order", "url": "https://www.showtimes.com.tw/ticketing/cart/confirmOrder"}]
+    )
+    warnings = iter(["retry-ticket", ""] if trigger == "no-seat" else [""])
+    calls = []
+
+    async def fake_evaluate(expr):
+        nonlocal quantity
+        if expr == flow_module.READ_TICKET_ROWS_JS:
+            return [{"rowId": "0", "label": "全票", "quantity": quantity}]
+        if expr == flow_module._set_ticket_quantity_js(0, 2):
+            calls.append("restore-quantity")
+            quantity = 2
+            return {"quantity": quantity, "changed": True}
+        raise AssertionError(f"Unexpected page operation: {expr}")
+
+    async def fake_state():
+        return next(states)
+
+    async def fake_warning():
+        return next(warnings)
+
+    async def fake_next(step):
+        assert quantity == 2, "Must restore the requested count before clicking next"
+        calls.append(step)
+        return True
+
+    async def fake_popup():
+        return False
+
+    async def fake_wait(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+    monkeypatch.setattr(bot, "_read_state", fake_state)
+    monkeypatch.setattr(bot, "_handle_no_seat_if_present", fake_warning)
+    monkeypatch.setattr(bot, "_click_next_button", fake_next)
+    monkeypatch.setattr(bot, "_click_popup_confirm", fake_popup)
+    monkeypatch.setattr(bot, "_wait_page_ready", fake_wait)
+    monkeypatch.setattr(flow_module.asyncio, "sleep", fake_wait)
+
+    assert await bot._run_state_machine() is True
+    assert calls == ["restore-quantity", "ticket type"]
 
 
 @pytest.mark.asyncio
