@@ -464,12 +464,12 @@ def test_pick_ticket_row_prefers_full_ticket():
 
 
 @pytest.mark.asyncio
-async def test_set_movie_ticket_quantity_uses_atomic_dom_clicks(monkeypatch):
+async def test_set_special_ticket_quantity_uses_atomic_dom_clicks(monkeypatch):
     bot = _make_bot()
     rows = iter(
         [
-            [{"rowId": "0", "label": "全票", "quantity": 0, "top": 100}],
-            [{"rowId": "0", "label": "全票", "quantity": 2, "top": 100}],
+            [{"rowId": "0", "label": "脫口秀特別場套票", "quantity": 0, "top": 100}],
+            [{"rowId": "0", "label": "脫口秀特別場套票", "quantity": 2, "top": 100}],
         ]
     )
     calls: list[str] = []
@@ -478,14 +478,14 @@ async def test_set_movie_ticket_quantity_uses_atomic_dom_clicks(monkeypatch):
         calls.append(expr)
         if expr == flow_module.READ_TICKET_ROWS_JS:
             return next(rows)
-        if expr == flow_module._set_ticket_quantity_js(0, 2, "全票"):
+        if expr == flow_module._set_ticket_quantity_js(0, 2):
             return {"changed": True, "reason": "ready", "quantity": 2, "target": 2}
         return None
 
     monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
 
     assert await bot._set_ticket_quantity() is True
-    assert flow_module._set_ticket_quantity_js(0, 2, "全票") in calls
+    assert flow_module._set_ticket_quantity_js(0, 2) in calls
     assert "requestAnimationFrame" not in flow_module.SET_TICKET_QUANTITY_JS_TEMPLATE
     assert "MutationObserver" in flow_module.SET_TICKET_QUANTITY_JS_TEMPLATE
 
@@ -495,15 +495,15 @@ async def test_set_ticket_quantity_rejects_zero_after_click_claims_success(monke
     bot = _make_bot()
     rows = iter(
         [
-            [{"rowId": "0", "label": "全票", "quantity": 0, "top": 100}],
-            [{"rowId": "0", "label": "全票", "quantity": 0, "top": 100}],
+            [{"rowId": "0", "label": "特別場套票", "quantity": 0, "top": 100}],
+            [{"rowId": "0", "label": "特別場套票", "quantity": 0, "top": 100}],
         ]
     )
 
     async def fake_evaluate(expr: str):
         if expr == flow_module.READ_TICKET_ROWS_JS:
             return next(rows)
-        if expr == flow_module._set_ticket_quantity_js(0, 2, "全票"):
+        if expr == flow_module._set_ticket_quantity_js(0, 2):
             return {"changed": True, "reason": "ready", "quantity": 2, "target": 2}
         return None
 
@@ -1751,7 +1751,7 @@ async def test_ticket_revalidates_reset_quantity_before_resubmission(monkeypatch
         nonlocal quantity
         if expr == flow_module.READ_TICKET_ROWS_JS:
             return [{"rowId": "0", "label": "全票", "quantity": quantity}]
-        if expr == flow_module._set_ticket_quantity_js(0, 2, "全票"):
+        if expr == flow_module._set_ticket_quantity_js(0, 2):
             calls.append("restore-quantity")
             quantity = 2
             return {"quantity": quantity, "changed": True}

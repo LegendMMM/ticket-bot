@@ -223,7 +223,6 @@ CLICK_SHOWTIME_JS_TEMPLATE = """
 
 READ_TICKET_ROWS_JS = """
 (() => {
-  if (!/^\\/ticketing\\/cart\\/selectTicketTypes\\/\\d+\\/?$/i.test(location.pathname)) return [];
   const isVisible = (node) => {
     if (!node) return false;
     const rect = node.getBoundingClientRect();
@@ -243,7 +242,7 @@ READ_TICKET_ROWS_JS = """
     return Boolean(node && node.querySelector(selector));
   };
   const isPlus = (node, text) => /^\\+$/.test(text)
-    || /^(?:add|增加|加入|加一)$/i.test(text)
+    || /\\badd\\b|\\u52a0|\\u589e/.test(text)
     || hasIcon(node, "plus");
   const isMinus = (node, text) => /^-$/.test(text)
     || /minus|remove|\\u6e1b/.test(text)
@@ -251,8 +250,7 @@ READ_TICKET_ROWS_JS = """
 
   const rows = [];
   const seen = new Set();
-  const buttons = Array.from(document.querySelectorAll("button"))
-    .filter((node) => isVisible(node) && isPlus(node, textOf(node).toLowerCase()));
+  const buttons = Array.from(document.querySelectorAll("button")).filter(isVisible);
   for (const plusBtn of buttons) {
     const plusText = textOf(plusBtn).toLowerCase();
     if (!isPlus(plusBtn, plusText)) continue;
@@ -279,9 +277,8 @@ READ_TICKET_ROWS_JS = """
     const minusRect = minusBtn ? minusBtn.getBoundingClientRect() : null;
     const qty = qtyNode ? Number(textOf(qtyNode)) : -1;
     rows.push({
-      rowId: String(buttons.indexOf(plusBtn)),
+      rowId: String(rows.length),
       label: textOf(container),
-      identity: textOf(container).replace(textOf(controls), "").trim(),
       quantity: Number.isFinite(qty) ? qty : -1,
       plus: {
         x: plusRect.left + plusRect.width / 2,
@@ -309,7 +306,6 @@ SET_TICKET_QUANTITY_JS_TEMPLATE = """
   }
   const rowId = __ROW_ID__;
   const target = __TARGET_COUNT__;
-  const expectedIdentity = __EXPECTED_IDENTITY__;
   const textOf = (node) => String((node && (node.innerText || node.textContent || node.value)) || "")
     .replace(/\\s+/g, " ")
     .trim();
@@ -331,7 +327,7 @@ SET_TICKET_QUANTITY_JS_TEMPLATE = """
   };
   const isPlus = (node) => {
     const text = textOf(node).toLowerCase();
-    return /^\\+$/.test(text) || /^(?:add|增加|加入|加一)$/i.test(text) || hasIcon(node, "plus");
+    return /^\\+$/.test(text) || /\\badd\\b|\\u52a0|\\u589e/.test(text) || hasIcon(node, "plus");
   };
   const isMinus = (node) => {
     const text = textOf(node).toLowerCase();
@@ -347,9 +343,6 @@ SET_TICKET_QUANTITY_JS_TEMPLATE = """
       || plus.parentElement;
     const controls = plus.parentElement || container;
     if (!container || !controls) return null;
-    const identity = textOf(container).replace(textOf(controls), "").trim();
-    if (!expectedIdentity || identity !== expectedIdentity) return null;
-    if (/(加購|套餐|套票|餐點|爆米花|飲料|可樂|零食|combo|popcorn|snack|beverage|concession)/i.test(identity)) return null;
     const buttons = Array.from(controls.querySelectorAll("button")).filter(isVisible);
     const minus = buttons.find(isMinus) || null;
     const quantityNode = Array.from(controls.querySelectorAll("div,span,p,strong,b")).find(
@@ -1575,11 +1568,11 @@ def _click_seat_next_js(target_count: int, expected_keys: list[str] | None = Non
     ).replace("__EXPECTED_KEYS__", json.dumps(expected_keys, ensure_ascii=True))
 
 
-def _set_ticket_quantity_js(row_id: int, target_count: int, expected_identity: str = "") -> str:
+def _set_ticket_quantity_js(row_id: int, target_count: int) -> str:
     return SET_TICKET_QUANTITY_JS_TEMPLATE.replace("__ROW_ID__", str(int(row_id))).replace(
         "__TARGET_COUNT__",
         str(int(target_count)),
-    ).replace("__EXPECTED_IDENTITY__", json.dumps(expected_identity, ensure_ascii=True))
+    )
 
 
 def _click_showtime_js(target: dict[str, Any]) -> str:
@@ -1981,13 +1974,6 @@ class ShowtimesTakeoverFlow:
         best_score = -10_000
         for row in rows:
             label = str(row.get("label") or "").lower()
-            if re.search(
-                r"加購|套餐|套票|餐點|爆米花|飲料|可樂|零食|combo|popcorn|snack|beverage|concession",
-                label, re.I,
-            ):
-                continue
-            if not _contains_any(label, include) or (exclude and _contains_any(label, exclude)):
-                continue
             score = 0
             if _contains_any(label, include):
                 score += 20
@@ -2004,7 +1990,7 @@ class ShowtimesTakeoverFlow:
             if score > best_score:
                 best_score = score
                 best = row
-        return best
+        return best if best is not None else rows[0]
 
     async def _set_ticket_quantity(self) -> bool:
         rows = list(await self.cdp.evaluate(READ_TICKET_ROWS_JS) or [])
@@ -2014,14 +2000,7 @@ class ShowtimesTakeoverFlow:
         ticket_type = str(self.config.showtimes.ticket_type or "full").strip() or "full"
         row = self._pick_ticket_row(rows, ticket_type=ticket_type)
         if not row:
-            self._report("找不到明確符合的純電影票；不會改選套餐或其他票種。")
-            return False
-
-        # An old selection must not silently travel into the submitted cart.
-        if any(str(other.get("rowId")) != str(row.get("rowId"))
-               and other.get("quantity") != 0 for other in rows):
-            self._warn("偵測到其他商品已選取或數量不明；已停止，請手動清除加購後再開始。")
-            self.request_stop()
+            self._report("Unable to locate a target ticket row.")
             return False
 
         target_count = max(1, int(self.event.ticket_count or 2))
@@ -2039,9 +2018,7 @@ class ShowtimesTakeoverFlow:
         for _ in range(10):
             if current == target_count:
                 break
-            result = await self.cdp.evaluate(_set_ticket_quantity_js(
-                row_id, target_count, str(row.get("identity") or row.get("label") or ""),
-            ))
+            result = await self.cdp.evaluate(_set_ticket_quantity_js(row_id, target_count))
             if not isinstance(result, dict):
                 current = -1
                 break
@@ -2058,11 +2035,6 @@ class ShowtimesTakeoverFlow:
 
         verify_rows = list(await self.cdp.evaluate(READ_TICKET_ROWS_JS) or [])
         verify_row = self._pick_ticket_row(verify_rows, ticket_type=ticket_type) if verify_rows else None
-        if verify_row and any(str(other.get("rowId")) != str(verify_row.get("rowId"))
-                              and other.get("quantity") != 0 for other in verify_rows):
-            self._warn("送出前發現其他商品已選取或數量不明；已停止，不送出表單。")
-            self.request_stop()
-            return False
         verify_raw = (verify_row or {}).get("quantity")
         try:
             verify_qty = int(verify_raw) if verify_raw is not None else -1

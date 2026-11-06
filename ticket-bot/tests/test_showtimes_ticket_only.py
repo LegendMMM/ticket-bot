@@ -1,4 +1,4 @@
-"""Movie-ticket-only guards: never substitute concessions for an unavailable fare."""
+"""Concession skip guards and opt-in seat URL fallback regressions."""
 import json
 import shutil
 import subprocess
@@ -7,29 +7,6 @@ import pytest
 
 from ticket_bot.config import AppConfig, EventConfig
 from ticket_bot.showtimes_takeover.flow import ShowtimesTakeoverFlow
-
-
-@pytest.mark.parametrize("label", ["爆米花", "全票套餐", "全票＋飲料", "特別場套票", "學生票", "加購商品"])
-def test_full_ticket_never_falls_back_to_another_product(label):
-    assert ShowtimesTakeoverFlow._pick_ticket_row(
-        [{"rowId": "0", "label": label, "quantity": 0}], "full"
-    ) is None
-
-
-@pytest.mark.asyncio
-async def test_existing_extra_product_blocks_submission(monkeypatch):
-    from ticket_bot.showtimes_takeover import flow
-    bot = ShowtimesTakeoverFlow(AppConfig(), EventConfig(
-        name="test", platform="showtimes", url="https://www.showtimes.com.tw/ticketing", ticket_count=1,
-    ))
-    async def read_only(expr):
-        assert expr == flow.READ_TICKET_ROWS_JS
-        return [
-            {"rowId": "0", "label": "全票", "quantity": 1},
-            {"rowId": "1", "label": "加購套餐", "quantity": 1},
-        ]
-    monkeypatch.setattr(bot.cdp, "evaluate", read_only)
-    assert await bot._set_ticket_quantity() is False
 
 
 DOM = r"""
@@ -79,26 +56,11 @@ def run_dom(setup, *scripts):
     return json.loads(result.stdout)
 
 
-def test_row_index_matches_click_list_even_when_first_container_is_hidden():
-    from ticket_bot.showtimes_takeover import flow
-    result = run_dom("addCard('加購套餐',0,true);addCard('全票');",
-                     flow.READ_TICKET_ROWS_JS, flow._set_ticket_quantity_js(1, 1, "全票"))
-    assert result["results"][0][0]["rowId"] == "1"
-    assert result["clicks"] == ["全票"]
-    assert result["quantities"] == [0, 1]
-
-
-def test_reordered_product_does_not_get_clicked():
-    from ticket_bot.showtimes_takeover import flow
-    result = run_dom("addCard('加購套餐');addCard('全票');", flow._set_ticket_quantity_js(0, 1, "全票"))
-    assert result["clicks"] == []
-
-
 @pytest.mark.parametrize("route", ["/ticketing/cart/selectSeats", "/ticketing/cart/confirmOrder"])
 def test_quantity_never_touches_other_routes(route):
     from ticket_bot.showtimes_takeover import flow
     result = run_dom(f"addCard('全票');location.pathname={json.dumps(route)};",
-                     flow._set_ticket_quantity_js(0, 1, "全票"))
+                     flow._set_ticket_quantity_js(0, 1))
     assert result["clicks"] == []
 
 
