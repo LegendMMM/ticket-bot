@@ -6,16 +6,28 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 import logging
+import math
+import os
 import re
 from typing import Any, Callable
 from urllib.parse import urlparse
 
 from ticket_bot.browser.cdp_takeover import CDPError, CDPTakeoverEngine
-from ticket_bot.config import AppConfig, EventConfig, SessionConfig
+from ticket_bot.showtimes_takeover.coordination import SeatCoordinator
+from ticket_bot.config import (
+    AppConfig,
+    EventConfig,
+    SessionConfig,
+    normalize_showtimes_seat_anchor,
+    normalize_showtimes_seat_selection_mode,
+)
 
 logger = logging.getLogger(__name__)
 
+
 TAIPEI_TIMEZONE = timezone(timedelta(hours=8), name="Asia/Taipei")
+
+
 PRESALE_FAR_RETRY_SECONDS = 1.0
 PRESALE_NEAR_RETRY_SECONDS = 0.2
 PRESALE_RUSH_RETRY_SECONDS = 0.05
@@ -30,6 +42,8 @@ CDP_RECOVERY_DELAY_SECONDS = 1.0
 CDP_MAX_RECOVERY_ATTEMPTS = 3
 TICKET_NEXT_RETRY_SECONDS = 30.0
 CONCESSIONS_NEXT_RETRY_SECONDS = 45.0
+CONFIRM_ORDER_STABILITY_SECONDS = 3.0
+CONFIRM_ORDER_SCAN_SECONDS = 0.2
 RECOVERABLE_CDP_ERRORS = (CDPError, EOFError, ConnectionError, asyncio.IncompleteReadError)
 
 
@@ -209,6 +223,7 @@ CLICK_SHOWTIME_JS_TEMPLATE = """
 
 READ_TICKET_ROWS_JS = """
 (() => {
+  if (!/^\\/ticketing\\/cart\\/selectTicketTypes\\/\\d+\\/?$/i.test(location.pathname)) return [];
   const isVisible = (node) => {
     if (!node) return false;
     const rect = node.getBoundingClientRect();
@@ -228,7 +243,7 @@ READ_TICKET_ROWS_JS = """
     return Boolean(node && node.querySelector(selector));
   };
   const isPlus = (node, text) => /^\\+$/.test(text)
-    || /\\badd\\b|\\u52a0|\\u589e/.test(text)
+    || /^(?:add|增加|加入|加一)$/i.test(text)
     || hasIcon(node, "plus");
   const isMinus = (node, text) => /^-$/.test(text)
     || /minus|remove|\\u6e1b/.test(text)
@@ -236,7 +251,8 @@ READ_TICKET_ROWS_JS = """
 
   const rows = [];
   const seen = new Set();
-  const buttons = Array.from(document.querySelectorAll("button")).filter(isVisible);
+  const buttons = Array.from(document.querySelectorAll("button"))
+    .filter((node) => isVisible(node) && isPlus(node, textOf(node).toLowerCase()));
   for (const plusBtn of buttons) {
     const plusText = textOf(plusBtn).toLowerCase();
     if (!isPlus(plusBtn, plusText)) continue;
@@ -263,8 +279,9 @@ READ_TICKET_ROWS_JS = """
     const minusRect = minusBtn ? minusBtn.getBoundingClientRect() : null;
     const qty = qtyNode ? Number(textOf(qtyNode)) : -1;
     rows.push({
-      rowId: String(rows.length),
+      rowId: String(buttons.indexOf(plusBtn)),
       label: textOf(container),
+      identity: textOf(container).replace(textOf(controls), "").trim(),
       quantity: Number.isFinite(qty) ? qty : -1,
       plus: {
         x: plusRect.left + plusRect.width / 2,
@@ -292,6 +309,7 @@ SET_TICKET_QUANTITY_JS_TEMPLATE = """
   }
   const rowId = __ROW_ID__;
   const target = __TARGET_COUNT__;
+  const expectedIdentity = __EXPECTED_IDENTITY__;
   const textOf = (node) => String((node && (node.innerText || node.textContent || node.value)) || "")
     .replace(/\\s+/g, " ")
     .trim();
@@ -313,7 +331,7 @@ SET_TICKET_QUANTITY_JS_TEMPLATE = """
   };
   const isPlus = (node) => {
     const text = textOf(node).toLowerCase();
-    return /^\\+$/.test(text) || /\\badd\\b|\\u52a0|\\u589e/.test(text) || hasIcon(node, "plus");
+    return /^\\+$/.test(text) || /^(?:add|增加|加入|加一)$/i.test(text) || hasIcon(node, "plus");
   };
   const isMinus = (node) => {
     const text = textOf(node).toLowerCase();
@@ -329,6 +347,9 @@ SET_TICKET_QUANTITY_JS_TEMPLATE = """
       || plus.parentElement;
     const controls = plus.parentElement || container;
     if (!container || !controls) return null;
+    const identity = textOf(container).replace(textOf(controls), "").trim();
+    if (!expectedIdentity || identity !== expectedIdentity) return null;
+    if (/(加購|套餐|套票|餐點|爆米花|飲料|可樂|零食|combo|popcorn|snack|beverage|concession)/i.test(identity)) return null;
     const buttons = Array.from(controls.querySelectorAll("button")).filter(isVisible);
     const minus = buttons.find(isMinus) || null;
     const quantityNode = Array.from(controls.querySelectorAll("div,span,p,strong,b")).find(
@@ -578,6 +599,7 @@ READ_SEAT_MAP_JS = """
     mapReady,
     loading: !mapReady && skeletonVisible,
     phase: mapReady ? "ready" : skeletonVisible ? "loading" : "mounting",
+    pageHeading: textOf(document.querySelector('h1') || document.querySelector('h2')).slice(0, 200),
     selectedCount: seats.filter((seat) => seat.selected).length,
     requiredFromPage,
     seats,
@@ -684,6 +706,15 @@ CLICK_SEAT_NEXT_JS_TEMPLATE = """
     return { clicked: false, reason: "route-changed" };
   }
   const target = __TARGET_COUNT__;
+  const expectedKeys = __EXPECTED_KEYS__;
+  if (expectedKeys !== null) {
+    const actualKeys = Array.from(document.querySelectorAll("button[aria-label^='座位 ']"))
+      .filter((node) => node.getAttribute("aria-pressed") === "true")
+      .map((node) => String(node.getAttribute("aria-label") || "").trim()).sort();
+    if (JSON.stringify(actualKeys) !== JSON.stringify(expectedKeys.slice().sort())) {
+      return { clicked: false, reason: "seat-identity-changed" };
+    }
+  }
   const selectedCount = Array.from(document.querySelectorAll("button[aria-label^='座位 ']"))
     .filter((node) => node.getAttribute("aria-pressed") === "true")
     .length;
@@ -711,6 +742,8 @@ CLICK_SEAT_NEXT_JS_TEMPLATE = """
 READ_POPUP_CONFIRM_BUTTON_JS = """
 (() => {
   if (/\\/ticketing\\/cart\\/confirmOrder/i.test(String(location.pathname || ""))) return null;
+  // Concession dialogs must never be accepted by the generic confirmer.
+  if (/\\/ticketing\\/cart\\/selectConcessions/i.test(String(location.pathname || ""))) return null;
   const isVisible = (node) => {
     if (!node) return false;
     const rect = node.getBoundingClientRect();
@@ -730,6 +763,7 @@ READ_POPUP_CONFIRM_BUTTON_JS = """
   let best = null;
   for (const scope of scopes) {
     if (seatFailure.test(textOf(scope))) continue;
+    if (/(加購|套餐|餐點|爆米花|飲料|combo|popcorn|concession)/i.test(textOf(scope))) continue;
     for (const node of scope.querySelectorAll("button,a,input[type='button'],input[type='submit']")) {
       if (!isVisible(node)) continue;
       if (node.disabled || node.getAttribute("aria-disabled") === "true") continue;
@@ -884,6 +918,70 @@ NAVIGATE_TO_EVENT_JS_TEMPLATE = """
 """
 
 
+READ_FALLBACK_CONTEXT_JS = r"""
+(() => {
+  const text = String(document.body?.innerText || "");
+  const heading = String((document.querySelector('h1') || document.querySelector('h2'))?.textContent || "").trim();
+  const session = text.match(/\d{1,2}\/\d{1,2}\s*(?:[（(][^）)]{1,6}[）)])?\s*\d{1,2}:\d{2}/)?.[0]?.replace(/\s+/g, "") || "";
+  const venue = text.split('\n').map(s=>s.trim()).find(s=>/秀泰.*(?:影城|廳)/.test(s) && !/線上訂票/.test(s)) || "";
+  return {heading, session, venue};
+})()
+"""
+
+NAVIGATE_SEATS_AFTER_FAILURE_JS = r"""
+(() => {
+  const expected = __EXPECTED_URL__;
+  if (location.href !== expected || !/^\/ticketing\/cart\/selectTicketTypes\/\d+\/?$/i.test(location.pathname))
+    return {scheduled:false};
+  if (location.protocol !== 'https:' || !['showtimes.com.tw','www.showtimes.com.tw'].includes(location.hostname))
+    return {scheduled:false};
+  queueMicrotask(()=>location.assign('/ticketing/cart/selectSeats'));
+  return {scheduled:true};
+})()
+"""
+
+
+SKIP_CONCESSIONS_JS = r"""
+(() => {
+  if (!/^\/ticketing\/cart\/selectConcessions\/?$/i.test(location.pathname))
+    return {clicked: false, reason: "route-changed"};
+  const text = n => String(n?.innerText || n?.textContent || n?.value || "").replace(/\s+/g, " ").trim();
+  const visible = n => {
+    const r = n.getBoundingClientRect(), s = getComputedStyle(n);
+    return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
+  };
+  const dialogs = ".swal2-popup,.modal.show,[role='dialog'],.ui-dialog,[class*='popup'],[class*='dialog']";
+  if ([...document.querySelectorAll(dialogs)].some(visible))
+    return {clicked: false, reason: "concession-dialog"};
+  const buttons = [...document.querySelectorAll("button")].filter(visible);
+  const plus = buttons.filter(n => /^(?:\+|add|增加|加入|加一)$/i.test(text(n))
+    || n.querySelector("svg.lucide-plus,svg[data-lucide='plus'],[class~='lucide-plus']"));
+  for (const button of plus) {
+    const controls = button.parentElement;
+    const qty = [...(controls?.querySelectorAll("div,span,p,strong,b") || [])].find(n => /^\d+$/.test(text(n)));
+    if (!qty || Number(text(qty)) !== 0)
+      return {clicked: false, reason: "concessions-not-empty"};
+  }
+  let verifiedControls = plus.length;
+  for (const input of document.querySelectorAll("input[type='number'],input[type='checkbox'],input[type='radio'],select")) {
+    if (!visible(input)) continue;
+    const numeric = input.type === "number" || input.tagName === "SELECT";
+    if ((numeric && (!/^\d+$/.test(String(input.value)) || Number(input.value) !== 0)) || input.checked)
+      return {clicked: false, reason: "concessions-not-empty"};
+    verifiedControls++;
+  }
+  const labels = new Set(["下一步", "略過", "跳過", "不加購", "略過加購", "不加購，下一步", "確認訂單", "Next"]);
+  const candidates = buttons.filter(n => !n.disabled && n.getAttribute("aria-disabled") !== "true"
+    && labels.has(text(n)) && !n.closest("[data-slot='card'],article,li,tr,.card,.ticket,.ticket-item"));
+  if (candidates.length !== 1) return {clicked: false, reason: "ambiguous-skip"};
+  if (!verifiedControls && !new Set(["不加購", "略過加購", "不加購，下一步"]).has(text(candidates[0])))
+    return {clicked: false, reason: "concessions-unverified"};
+  candidates[0].click();
+  return {clicked: true, label: text(candidates[0])};
+})()
+"""
+
+
 READ_NEXT_BUTTON_JS = """
 (() => {
   const expectedPath = __EXPECTED_PATH__;
@@ -901,7 +999,7 @@ READ_NEXT_BUTTON_JS = """
   const textOf = (node) => String((node && (node.innerText || node.textContent || node.value)) || "")
     .replace(/\\s+/g, " ")
     .trim();
-  const include = /(\\u4e0b\\u4e00\\u6b65|\\u78ba\\u8a8d\\u8a02\\u55ae|\\u524d\\u5f80\\u7d50\\u5e33|\\u7e7c\\u7e8c|next|continue)/i;
+  const include = /^(下一步|確認訂單|前往結帳|繼續|next|continue)$/i;
   const exclude = /(\\u53d6\\u6d88|\\u8fd4\\u56de|\\u95dc\\u9589|\\u4e0a\\u4e00\\u6b65|cancel|back|close)/i;
 
   let best = null;
@@ -910,6 +1008,8 @@ READ_NEXT_BUTTON_JS = """
     if (node.disabled || node.getAttribute("aria-disabled") === "true") continue;
     const label = textOf(node);
     if (!include.test(label) || exclude.test(label)) continue;
+
+    if (node.closest("[data-slot='card'],article,li,tr,.card,.ticket,.ticket-item,[role='dialog']")) continue;
 
     node.scrollIntoView({ block: "center", inline: "center", behavior: "auto" });
     const rect = node.getBoundingClientRect();
@@ -1052,14 +1152,10 @@ def _ticket_exclude_keywords(ticket_type: str) -> list[str]:
     return mapping.get(ticket_type.lower(), [])
 
 
-def _pick_auto_seat_plan(
+def _normalize_seat_map(
     seats: list[dict[str, Any]],
-    *,
-    target_count: int,
     blocked_keys: set[str] | None = None,
-) -> list[str]:
-    """Return seats from row four outward, closest to the auditorium centre first."""
-    target = max(1, int(target_count or 1))
+) -> list[dict[str, Any]]:
     blocked = blocked_keys or set()
     normalized: list[dict[str, Any]] = []
     for raw in seats:
@@ -1068,36 +1164,121 @@ def _pick_auto_seat_plan(
         key = str(raw.get("key") or raw.get("label") or "").strip()
         if not key:
             continue
-        selected = bool(raw.get("selected"))
-        available = bool(raw.get("available")) and key not in blocked
         try:
             left = float(raw.get("left") or 0)
             top = float(raw.get("top") or 0)
             width = max(1.0, float(raw.get("width") or 32))
+            height = max(1.0, float(raw.get("height") or 32))
         except (TypeError, ValueError):
             continue
-        row_raw = raw.get("row")
-        number_raw = raw.get("number")
         try:
-            row = int(row_raw) if row_raw is not None else None
+            row = int(raw["row"]) if raw.get("row") is not None else None
         except (TypeError, ValueError):
             row = None
         try:
-            number = int(number_raw) if number_raw is not None else None
+            number = int(raw["number"]) if raw.get("number") is not None else None
         except (TypeError, ValueError):
             number = None
         normalized.append(
             {
                 "key": key,
-                "selected": selected,
-                "available": available,
+                "selected": bool(raw.get("selected")),
+                "available": bool(raw.get("available")) and key not in blocked,
                 "left": left,
                 "top": top,
                 "width": width,
+                "height": height,
+                "center_x": left + width / 2,
+                "center_y": top + height / 2,
                 "row": row,
                 "number": number,
             }
         )
+    return normalized
+
+
+def _parse_anchor_row_number(seat_anchor: str) -> tuple[int, int]:
+    canonical = normalize_showtimes_seat_anchor(seat_anchor, required=True)
+    match = re.fullmatch(r"(\d+)排(\d+)號", canonical)
+    if match is None:  # pragma: no cover - guarded by the normalizer
+        raise ValueError(f"Unable to parse normalized seat anchor: {canonical}")
+    return int(match.group(1)), int(match.group(2))
+
+
+def _find_anchor_seat(
+    seats: list[dict[str, Any]],
+    seat_anchor: str,
+) -> dict[str, Any] | None:
+    row, number = _parse_anchor_row_number(seat_anchor)
+    return next(
+        (
+            seat
+            for seat in _normalize_seat_map(seats)
+            if seat["row"] == row and seat["number"] == number
+        ),
+        None,
+    )
+
+
+def _median(values: list[float], default: float) -> float:
+    positive = sorted(value for value in values if value > 1)
+    if not positive:
+        return default
+    middle = len(positive) // 2
+    if len(positive) % 2:
+        return positive[middle]
+    # Prefer the lower middle value so a single aisle or missing seat does not
+    # inflate the normal seat-to-seat pitch.
+    return positive[middle - 1]
+
+
+def _seat_map_pitch(seats: list[dict[str, Any]]) -> tuple[float, float]:
+    rows: dict[int, list[dict[str, Any]]] = {}
+    for seat in seats:
+        rows.setdefault(round(seat["top"] / 2), []).append(seat)
+    horizontal_gaps: list[float] = []
+    row_centers: list[float] = []
+    for row_seats in rows.values():
+        centers = sorted(seat["center_x"] for seat in row_seats)
+        horizontal_gaps.extend(
+            centers[index] - centers[index - 1]
+            for index in range(1, len(centers))
+        )
+        row_centers.append(sum(seat["center_y"] for seat in row_seats) / len(row_seats))
+    row_centers.sort()
+    vertical_gaps = [
+        row_centers[index] - row_centers[index - 1]
+        for index in range(1, len(row_centers))
+    ]
+    default_width = _median([seat["width"] for seat in seats], 32.0) + 4.0
+    default_height = _median([seat["height"] for seat in seats], 32.0) + 4.0
+    return _median(horizontal_gaps, default_width), _median(vertical_gaps, default_height)
+
+
+def _spiral_rank(
+    seat: dict[str, Any],
+    anchor: dict[str, Any],
+    pitch_x: float,
+    pitch_y: float,
+) -> tuple[Any, ...]:
+    dx = (seat["center_x"] - anchor["center_x"]) / max(1.0, pitch_x)
+    dy = (seat["center_y"] - anchor["center_y"]) / max(1.0, pitch_y)
+    ring = max(0, math.ceil(max(abs(dx), abs(dy)) - 0.1))
+    distance = dx * dx + dy * dy
+    # Screen coordinates grow downward, so atan2 advances clockwise from the right.
+    angle = math.atan2(dy, dx) % (2 * math.pi)
+    return ring, distance, angle, seat["top"], seat["left"], seat["key"]
+
+
+def _pick_auto_seat_plan(
+    seats: list[dict[str, Any]],
+    *,
+    target_count: int,
+    blocked_keys: set[str] | None = None,
+) -> list[str]:
+    """Prefer adjacent seats by distance from the centre of row four."""
+    target = max(1, int(target_count or 1))
+    normalized = _normalize_seat_map(seats, blocked_keys)
 
     if not normalized:
         return []
@@ -1105,6 +1286,18 @@ def _pick_auto_seat_plan(
     layout_left = min(seat["left"] for seat in normalized)
     layout_right = max(seat["left"] + seat["width"] for seat in normalized)
     layout_center = (layout_left + layout_right) / 2
+    pitch_x, _ = _seat_map_pitch(normalized)
+
+    def central_rank(center_x: float, row: int | None) -> tuple[float, float, int, int]:
+        row_distance = abs((row if row is not None else 10_000) - 4)
+        centre_distance = abs(center_x - layout_center) / pitch_x
+        # Compare row and horizontal distances in seat units. A nearby row's
+        # centre must beat the far edge of row four; equally close seats prefer
+        # the centre line. Orphan avoidance is only a later tie-breaker.
+        distance = row_distance**2 + centre_distance**2
+        row_side_bias = 0 if row is not None and row >= 4 else 1
+        return distance, centre_distance, row_distance, row_side_bias
+
     selectable = [seat for seat in normalized if seat["selected"] or seat["available"]]
     selected_keys = {seat["key"] for seat in selectable if seat["selected"]}
     remaining = target - len(selected_keys)
@@ -1117,8 +1310,7 @@ def _pick_auto_seat_plan(
             if paired_controls:
                 paired_controls.sort(
                     key=lambda seat: (
-                        abs((seat["row"] if seat["row"] is not None else 10_000) - 4),
-                        abs((seat["left"] + seat["width"] / 2) - layout_center),
+                        central_rank(seat["center_x"], seat["row"]),
                         seat["top"],
                         seat["left"],
                         seat["key"],
@@ -1192,16 +1384,11 @@ def _pick_auto_seat_plan(
                 block_center = sum(
                     seat["left"] + seat["width"] / 2 for seat in window
                 ) / len(window)
-                row_distance = abs(effective_row - 4)
-                row_side_bias = 0 if effective_row >= 4 else 1
-                centre_distance = abs(block_center - layout_center)
                 centre_side_bias = 0 if block_center <= layout_center else 1
                 candidates.append(
                     (
-                        row_distance,
-                        row_side_bias,
+                        central_rank(block_center, effective_row),
                         orphan_penalty,
-                        centre_distance,
                         centre_side_bias,
                         window[0]["top"],
                         window[0]["left"],
@@ -1218,12 +1405,157 @@ def _pick_auto_seat_plan(
     # available seats rather than waiting for an ideal block that will not appear.
     available.sort(
         key=lambda seat: (
-            abs((seat["row"] if seat["row"] is not None else 10_000) - 4),
-            0 if seat["row"] is not None and seat["row"] >= 4 else 1,
-            abs((seat["left"] + seat["width"] / 2) - layout_center),
+            central_rank(seat["center_x"], seat["row"]),
             0 if seat["left"] + seat["width"] / 2 <= layout_center else 1,
             seat["top"],
             seat["left"],
+            seat["key"],
+        )
+    )
+    return [seat["key"] for seat in available[:remaining]]
+
+
+def _pick_anchor_seat_plan(
+    seats: list[dict[str, Any]],
+    *,
+    target_count: int,
+    seat_anchor: str,
+    blocked_keys: set[str] | None = None,
+) -> list[str]:
+    """Prefer contiguous seats in expanding visual rings around an exact anchor."""
+    target = max(1, int(target_count or 1))
+    normalized = _normalize_seat_map(seats, blocked_keys)
+    row, number = _parse_anchor_row_number(seat_anchor)
+    anchor = next(
+        (
+            seat
+            for seat in normalized
+            if seat["row"] == row and seat["number"] == number
+        ),
+        None,
+    )
+    if anchor is None:
+        return []
+
+    selectable = [seat for seat in normalized if seat["selected"] or seat["available"]]
+    selected_keys = {seat["key"] for seat in selectable if seat["selected"]}
+    remaining = target - len(selected_keys)
+    available = [seat for seat in selectable if seat["available"]]
+    if remaining <= 0:
+        return []
+
+    pitch_x, pitch_y = _seat_map_pitch(normalized)
+    if len(available) < remaining:
+        if remaining == 2 and not selected_keys:
+            paired_controls = [seat for seat in available if seat["width"] >= 64]
+            if paired_controls:
+                paired_controls.sort(
+                    key=lambda seat: _spiral_rank(
+                        seat,
+                        anchor,
+                        pitch_x,
+                        pitch_y,
+                    )
+                )
+                return [paired_controls[0]["key"]]
+        return []
+
+    rows: dict[tuple[Any, int], list[dict[str, Any]]] = {}
+    for seat in selectable:
+        rows.setdefault((seat["row"], round(seat["top"] / 2)), []).append(seat)
+
+    candidates: list[tuple[Any, ...]] = []
+    for row_seats in rows.values():
+        row_seats.sort(key=lambda seat: seat["left"])
+        runs: list[list[dict[str, Any]]] = []
+        run: list[dict[str, Any]] = []
+        for seat in row_seats:
+            if run:
+                previous = run[-1]
+                edge_gap = seat["left"] - (previous["left"] + previous["width"])
+                numbers_adjacent = (
+                    seat["number"] is None
+                    or previous["number"] is None
+                    or abs(seat["number"] - previous["number"]) == 1
+                )
+                if edge_gap > 8 or not numbers_adjacent:
+                    runs.append(run)
+                    run = []
+            run.append(seat)
+        if run:
+            runs.append(run)
+
+        for seat_run in runs:
+            if len(seat_run) < target:
+                continue
+            for start in range(len(seat_run) - target + 1):
+                window = seat_run[start : start + target]
+                window_keys = {seat["key"] for seat in window}
+                if selected_keys and not selected_keys.issubset(window_keys):
+                    continue
+                to_click = [seat["key"] for seat in window if not seat["selected"]]
+                if len(to_click) != remaining:
+                    continue
+                spiral_ranks = [
+                    _spiral_rank(seat, anchor, pitch_x, pitch_y)
+                    for seat in window
+                ]
+                left_remainder = start
+                right_remainder = len(seat_run) - (start + target)
+                orphan_penalty = int(left_remainder == 1 or right_remainder == 1)
+                candidates.append(
+                    (
+                        max(rank[0] for rank in spiral_ranks),
+                        sum(rank[1] for rank in spiral_ranks),
+                        tuple(sorted(spiral_ranks)),
+                        orphan_penalty,
+                        tuple(to_click),
+                        to_click,
+                    )
+                )
+
+    if candidates:
+        candidates.sort(key=lambda item: item[:-1])
+        return candidates[0][-1]
+
+    available.sort(
+        key=lambda seat: _spiral_rank(seat, anchor, pitch_x, pitch_y)
+    )
+    return [seat["key"] for seat in available[:remaining]]
+
+
+def _pick_top_right_seat_plan(
+    seats: list[dict[str, Any]],
+    *,
+    target_count: int,
+    blocked_keys: set[str] | None = None,
+) -> list[str]:
+    """Take any available seats from the visual top-right without adjacency waits."""
+    target = max(1, int(target_count or 1))
+    normalized = _normalize_seat_map(seats, blocked_keys)
+    selectable = [seat for seat in normalized if seat["selected"] or seat["available"]]
+    selected_count = sum(1 for seat in selectable if seat["selected"])
+    remaining = target - selected_count
+    if remaining <= 0:
+        return []
+    available = [seat for seat in selectable if seat["available"]]
+    if len(available) < remaining:
+        if remaining == 2 and selected_count == 0:
+            paired_controls = [seat for seat in available if seat["width"] >= 64]
+            if paired_controls:
+                paired_controls.sort(
+                    key=lambda seat: (
+                        seat["top"],
+                        -(seat["left"] + seat["width"]),
+                        seat["key"],
+                    )
+                )
+                return [paired_controls[0]["key"]]
+        return []
+    available.sort(
+        key=lambda seat: (
+            seat["top"],
+            -(seat["left"] + seat["width"]),
             seat["key"],
         )
     )
@@ -1237,15 +1569,17 @@ def _click_one_seat_js(seat_key: str) -> str:
     )
 
 
-def _click_seat_next_js(target_count: int) -> str:
-    return CLICK_SEAT_NEXT_JS_TEMPLATE.replace("__TARGET_COUNT__", str(int(target_count)))
+def _click_seat_next_js(target_count: int, expected_keys: list[str] | None = None) -> str:
+    return CLICK_SEAT_NEXT_JS_TEMPLATE.replace(
+        "__TARGET_COUNT__", str(int(target_count)),
+    ).replace("__EXPECTED_KEYS__", json.dumps(expected_keys, ensure_ascii=True))
 
 
-def _set_ticket_quantity_js(row_id: int, target_count: int) -> str:
+def _set_ticket_quantity_js(row_id: int, target_count: int, expected_identity: str = "") -> str:
     return SET_TICKET_QUANTITY_JS_TEMPLATE.replace("__ROW_ID__", str(int(row_id))).replace(
         "__TARGET_COUNT__",
         str(int(target_count)),
-    )
+    ).replace("__EXPECTED_IDENTITY__", json.dumps(expected_identity, ensure_ascii=True))
 
 
 def _click_showtime_js(target: dict[str, Any]) -> str:
@@ -1278,6 +1612,12 @@ class ShowtimesTakeoverFlow:
         self.timing = config.showtimes
         self.cdp = CDPTakeoverEngine(auto_accept_dialogs=False)
         self._status_callback: Callable[[str], None] | None = None
+        self._warning_callback: Callable[[str], None] | None = None
+        self._availability_callback: Callable[[str], None] | None = None
+        self._availability_seen: set[str] = set()
+        self.seat_availability_events: list[dict[str, Any]] = []
+        self._booking_heading = ""
+        self._selected_seat_labels: list[str] = []
         self._stop_requested = False
         self._last_state = ""
         self._last_wait_second: int | None = None
@@ -1290,12 +1630,20 @@ class ShowtimesTakeoverFlow:
         self._seat_unavailable_reported = False
         self._seat_unavailable_since = 0.0
         self._seat_map_loading_reported = False
+        self._seat_anchor_fallback_reported = False
         self._auth_gate_reported = False
         self._ticket_rows_missing_reported = False
         self._ticket_quantity_done = False
         self._ticket_next_inflight = False
         self._ticket_next_started_at = 0.0
         self._ticket_popup_confirmed = False
+        # Opt-in experiment only. The production checkout does not enable this.
+        self._seat_url_fallback_enabled = os.environ.get("SHOWTIMES_SEAT_URL_FALLBACK") == "1"
+        self._ticket_submission_url = ""
+        self._ticket_submission_context: dict[str, str] = {}
+        self._seat_url_attempted: set[str] = set()
+        self._seat_url_pending = False
+        self._seat_url_started_at = 0.0
         self._concessions_next_inflight = False
         self._concessions_next_started_at = 0.0
         self._sale_time = _parse_sale_time(event.sale_time)
@@ -1309,20 +1657,154 @@ class ShowtimesTakeoverFlow:
         self._showtime_click_attempts = 0
         self._showtime_missing_reported = False
         self.last_success_info = ""
+        self._seat_coordinator: SeatCoordinator | None = None
+        self._seat_owner = ""
+        self._coordinated_event_key = ""
+        self._target_websocket = ""
+        self._coordination_wait_reported = False
+
+    def set_target_websocket(self, websocket_url: str) -> None:
+        """Pin managed jobs to an exact CDP target, including reconnects."""
+        parsed = urlparse(websocket_url)
+        if parsed.scheme != "ws" or parsed.hostname not in {"127.0.0.1", "localhost"}:
+            raise ValueError("Managed ShowTimes target must be a local Chrome websocket")
+        self._target_websocket = websocket_url
+
+    def set_seat_coordinator(self, coordinator: SeatCoordinator, owner: str) -> None:
+        cleared = coordinator.begin_run(owner)
+        self._seat_coordinator = coordinator
+        self._seat_owner = owner
+        if cleared:
+            self._report(f"新一輪任務開始，已自動清除 {cleared} 席舊的本機避讓。")
+
+    def _observe_coordinated_event(self, url: str) -> bool:
+        if self._seat_coordinator is None:
+            return True
+        parsed = urlparse(url)
+        if parsed.hostname not in {"showtimes.com.tw", "www.showtimes.com.tw"}:
+            return True
+        if re.fullmatch(
+            r"/ticketing/?|/ticketing/selectEvents/[^?#]+|/ticketing/cart/selectTicketTypes/\d+/?",
+            parsed.path, re.I,
+        ):
+            self._seat_coordinator.release(self._seat_owner)
+        match = re.fullmatch(r"/ticketing/cart/selectTicketTypes/(\d+)/?", parsed.path, re.I)
+        if not match:
+            return True
+        key = f"showtimes:{match[1]}"
+        if self._coordinated_event_key and self._coordinated_event_key != key:
+            self._warn("多開任務的實際場次 ID 已改變；已停止此任務，避免操作錯誤場次。")
+            self.request_stop()
+            return False
+        if not self._coordinated_event_key:
+            self._coordinated_event_key = key
+            self._report(f"Multi-job seat coordination: {key}")
+        return True
+
+    def _claim_seat_plan(self, seats: list[dict[str, Any]], plan: list[str]) -> bool:
+        if self._seat_coordinator is None:
+            return True
+        if not self._coordinated_event_key:
+            self._warn("多開選位尚未取得實際場次 ID；請從選票種或場次頁重新開始。")
+            self.request_stop()
+            return False
+        selected = {str(seat.get("key") or "") for seat in seats if seat.get("selected")} - {""}
+        claimed = self._seat_coordinator.claim(
+            self._coordinated_event_key, self._seat_owner, selected | set(plan),
+        )
+        if not claimed and not self._coordination_wait_reported:
+            self._report("其他任務已保留這組座位；重新挑選不同座位。")
+        self._coordination_wait_reported = not claimed
+        return claimed
 
     def set_status_callback(self, callback: Callable[[str], None]) -> None:
         self._status_callback = callback
+
+    def set_warning_callback(self, callback: Callable[[str], None]) -> None:
+        self._warning_callback = callback
+
+    def set_availability_callback(self, callback: Callable[[str], None]) -> None:
+        self._availability_callback = callback
+
+    def _record_seat_availability(self, snapshot: dict[str, Any]) -> None:
+        if not snapshot.get("routeOk"):
+            return
+        self._capture_booking_details(snapshot)
+        seats = [seat for seat in snapshot.get("seats", []) if isinstance(seat, dict)]
+        if not seats and not snapshot.get("mapReady"):
+            return
+        available = {
+            str(seat.get("key") or seat.get("label") or "")
+            for seat in seats if seat.get("available") and not seat.get("selected")
+        } - {""}
+        selected = {
+            str(seat.get("key") or seat.get("label") or "")
+            for seat in seats if seat.get("selected")
+        } - {""}
+        if not available and not selected:
+            self._availability_seen.clear()
+            return
+        new_seats = available - self._availability_seen
+        self._availability_seen.update(available | selected)
+        if not new_seats:
+            return
+        timestamp = datetime.now(TAIPEI_TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
+        self.seat_availability_events.append({"time": timestamp, "available_count": len(available)})
+        message = (
+            f"{timestamp} 刷到空位：本次座位圖有 {len(available)} 個可選座位。"
+            f"場次：{self.config.showtimes.showtime_keyword or self.event.date_keyword or '目前場次'}。"
+            f"頁面標題：{self._booking_heading or '尚未讀取'}。"
+            "此為掃描當下數量，尚未代表成功保留。"
+        )
+        self._report(message)
+        if self._availability_callback:
+            self._availability_callback(message)
+
+    def _capture_booking_details(self, snapshot: dict[str, Any]) -> None:
+        if not snapshot.get("routeOk"):
+            return
+        heading = str(snapshot.get("pageHeading") or "").strip()
+        if heading:
+            self._booking_heading = heading
+        self._selected_seat_labels = sorted({
+            str(seat.get("label") or seat.get("key") or "")
+            for seat in snapshot.get("seats", [])
+            if isinstance(seat, dict) and seat.get("selected")
+        } - {""})
+
+    def notification_details(self) -> str:
+        seats = "、".join(self._selected_seat_labels) or "未能確認座號"
+        latest = self.seat_availability_events[-1] if self.seat_availability_events else None
+        result = f"頁面標題：{self._booking_heading or '未讀取'}\n選取座位：{seats}"
+        if latest:
+            result += f"\n最近發現空位：{latest['time']}，{latest['available_count']} 個"
+        return result
 
     def request_stop(self) -> None:
         self._stop_requested = True
 
     async def close(self) -> None:
-        await self.cdp.close()
+        try:
+            await self.cdp.close()
+        finally:
+            if self._seat_coordinator is not None:
+                self._seat_coordinator.end_run(self._seat_owner)
 
     def _report(self, message: str) -> None:
         logger.info("[showtimes] %s", message)
         if self._status_callback:
             self._status_callback(message)
+
+    def _warn(self, message: str) -> None:
+        self._report(f"[warning] {message}")
+        if self._warning_callback:
+            self._warning_callback(message)
+
+    def _seat_selection_mode(self) -> str:
+        return normalize_showtimes_seat_selection_mode(
+            self.config.showtimes.seat_selection_mode,
+            legacy_manual=self.config.showtimes.manual_seat_selection,
+        )
 
     @staticmethod
     def _state_from_url(url: str, js_state: str) -> str:
@@ -1345,7 +1827,41 @@ class ShowtimesTakeoverFlow:
             return payload
         return {"state": "unknown", "url": "", "readyState": ""}
 
-    async def _wait_page_ready(self, timeout: float = 1.5) -> None:
+    async def _wait_for_stable_confirm_order(self) -> bool:
+        """Observe only the URL; never inspect or act on confirmation controls."""
+        self._report("Confirm order URL reached; observing stability without touching controls.")
+        deadline = asyncio.get_running_loop().time() + CONFIRM_ORDER_STABILITY_SECONDS
+        while not self._stop_requested:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return True
+            await asyncio.sleep(min(CONFIRM_ORDER_SCAN_SECONDS, remaining))
+            if self._stop_requested:
+                return False
+            try:
+                url = await self.cdp.evaluate('String(location.href || "")')
+            except RECOVERABLE_CDP_ERRORS as exc:
+                self._warn(
+                    f"Could not verify confirm order stability ({exc}); stopped without "
+                    "reloading or touching order controls. Please check the browser manually."
+                )
+                self.request_stop()
+                return False
+            if self._state_from_url(str(url or ""), "unknown") != "confirm_order":
+                if (
+                    _is_showtimes_ticketing_home_url(str(url or ""))
+                    and _validated_select_events_url(self._target_event_url)
+                ):
+                    self._queue_event_restore()
+                    self._report(
+                        "Transient confirm order returned to the ShowTimes home page; "
+                        "restoring the event captured in this run and retrying the same showtime."
+                    )
+                self._report("Confirm order page did not remain stable; resuming the current page flow.")
+                return False
+        return False
+
+    async def _wait_page_ready(self, timeout: float = 1.5) -> dict[str, Any] | None:
         deadline = asyncio.get_running_loop().time() + timeout
         while not self._stop_requested and asyncio.get_running_loop().time() < deadline:
             info = await self._read_state()
@@ -1354,7 +1870,7 @@ class ShowtimesTakeoverFlow:
                 str(info.get("state") or "unknown"),
             )
             if state == "confirm_order":
-                return
+                return info
             if str(info.get("readyState") or "") in {"interactive", "complete"}:
                 return
             await asyncio.sleep(0.03)
@@ -1465,6 +1981,13 @@ class ShowtimesTakeoverFlow:
         best_score = -10_000
         for row in rows:
             label = str(row.get("label") or "").lower()
+            if re.search(
+                r"加購|套餐|套票|餐點|爆米花|飲料|可樂|零食|combo|popcorn|snack|beverage|concession",
+                label, re.I,
+            ):
+                continue
+            if not _contains_any(label, include) or (exclude and _contains_any(label, exclude)):
+                continue
             score = 0
             if _contains_any(label, include):
                 score += 20
@@ -1481,7 +2004,7 @@ class ShowtimesTakeoverFlow:
             if score > best_score:
                 best_score = score
                 best = row
-        return best if best is not None else rows[0]
+        return best
 
     async def _set_ticket_quantity(self) -> bool:
         rows = list(await self.cdp.evaluate(READ_TICKET_ROWS_JS) or [])
@@ -1491,7 +2014,14 @@ class ShowtimesTakeoverFlow:
         ticket_type = str(self.config.showtimes.ticket_type or "full").strip() or "full"
         row = self._pick_ticket_row(rows, ticket_type=ticket_type)
         if not row:
-            self._report("Unable to locate a target ticket row.")
+            self._report("找不到明確符合的純電影票；不會改選套餐或其他票種。")
+            return False
+
+        # An old selection must not silently travel into the submitted cart.
+        if any(str(other.get("rowId")) != str(row.get("rowId"))
+               and other.get("quantity") != 0 for other in rows):
+            self._warn("偵測到其他商品已選取或數量不明；已停止，請手動清除加購後再開始。")
+            self.request_stop()
             return False
 
         target_count = max(1, int(self.event.ticket_count or 2))
@@ -1509,7 +2039,9 @@ class ShowtimesTakeoverFlow:
         for _ in range(10):
             if current == target_count:
                 break
-            result = await self.cdp.evaluate(_set_ticket_quantity_js(row_id, target_count))
+            result = await self.cdp.evaluate(_set_ticket_quantity_js(
+                row_id, target_count, str(row.get("identity") or row.get("label") or ""),
+            ))
             if not isinstance(result, dict):
                 current = -1
                 break
@@ -1526,6 +2058,11 @@ class ShowtimesTakeoverFlow:
 
         verify_rows = list(await self.cdp.evaluate(READ_TICKET_ROWS_JS) or [])
         verify_row = self._pick_ticket_row(verify_rows, ticket_type=ticket_type) if verify_rows else None
+        if verify_row and any(str(other.get("rowId")) != str(verify_row.get("rowId"))
+                              and other.get("quantity") != 0 for other in verify_rows):
+            self._warn("送出前發現其他商品已選取或數量不明；已停止，不送出表單。")
+            self.request_stop()
+            return False
         verify_raw = (verify_row or {}).get("quantity")
         try:
             verify_qty = int(verify_raw) if verify_raw is not None else -1
@@ -1668,6 +2205,45 @@ class ShowtimesTakeoverFlow:
         self._report("Seat map had no usable seats; reloading it to check newly released seats.")
         return True
 
+    async def _try_seat_url_fallback(self, current_url: str, action: str) -> bool:
+        if (not self._seat_url_fallback_enabled or action != "retry-ticket"
+                or current_url != self._ticket_submission_url
+                or self._seat_url_attempted
+                or not all(self._ticket_submission_context.get(k) for k in ("heading", "session", "venue"))):
+            return False
+        self._seat_url_attempted.add(current_url)
+        expression = NAVIGATE_SEATS_AFTER_FAILURE_JS.replace("__EXPECTED_URL__", json.dumps(current_url))
+        payload = await self.cdp.evaluate(expression)
+        if not isinstance(payload, dict) or not payload.get("scheduled"):
+            return False
+        self._seat_url_pending = True
+        self._seat_url_started_at = asyncio.get_running_loop().time()
+        self._report("票種表單已送出且明確回報無位；本輪嘗試一次網址進選位。")
+        return True
+
+    async def _check_seat_url_arrival(self, state: str) -> bool:
+        """True means defer all regular actions until identity and quantity are proven."""
+        if not self._seat_url_pending:
+            return False
+        elapsed = asyncio.get_running_loop().time() - self._seat_url_started_at
+        if state == "select_seats":
+            seats = await self.cdp.evaluate(READ_SEAT_MAP_JS)
+            if isinstance(seats, dict) and seats.get("routeOk") and seats.get("mapReady"):
+                context = await self.cdp.evaluate(READ_FALLBACK_CONTEXT_JS)
+                if (context != self._ticket_submission_context
+                        or seats.get("requiredFromPage") != self.event.ticket_count):
+                    self._warn("網址選位的場次或票數無法核對；已停止，不選座位。")
+                    self.request_stop()
+                    return True
+                self._seat_url_pending = False
+                self._report("網址選位已核對電影、影城、日期時間及票數；開始選位頁流程。")
+                return False
+        if elapsed >= 30:
+            self._warn("網址選位頁逾時或被退回，仍無法核對；已停止，請手動確認後重新開始正常流程。")
+            self.request_stop()
+        await asyncio.sleep(self.timing.ticket_status_scan_seconds)
+        return True
+
     async def _click_popup_confirm(self) -> bool:
         payload = await self.cdp.evaluate(READ_POPUP_CONFIRM_BUTTON_JS)
         if not isinstance(payload, dict) or not payload.get("clicked"):
@@ -1681,6 +2257,7 @@ class ShowtimesTakeoverFlow:
             return ""
         action = str(payload.get("action") or "")
         if action == "reload-seat":
+            self._availability_seen.clear()
             if await self._reload_stale_seat_page():
                 self._report(
                     "No seats are currently free; reloading the seat page directly "
@@ -1703,6 +2280,16 @@ class ShowtimesTakeoverFlow:
         return ""
 
     async def _click_next_button(self, step_name: str) -> bool:
+        if step_name == "concessions":
+            payload = await self.cdp.evaluate(SKIP_CONCESSIONS_JS)
+            if isinstance(payload, dict) and payload.get("clicked"):
+                self._report(f"Skipped concessions with zero extras: {payload.get('label')}")
+                return True
+            reason = payload.get("reason") if isinstance(payload, dict) else "unreadable"
+            if reason in {"concessions-not-empty", "concessions-unverified", "concession-dialog", "ambiguous-skip", "unreadable"}:
+                self._warn("加購頁無法確認為零加購或略過按鈕不明；已停止，交由你檢查。")
+                self.request_stop()
+            return False
         expected_paths = {
             "ticket type": "/ticketing/cart/selecttickettypes/",
             "seat selection": "/ticketing/cart/selectseats",
@@ -1729,7 +2316,24 @@ class ShowtimesTakeoverFlow:
         return fallback_count
 
     async def _continue_after_auto_seats(self, target_count: int) -> bool:
-        payload = await self.cdp.evaluate(_click_seat_next_js(target_count))
+        expected_keys = None
+        if self._availability_callback or self._seat_coordinator is not None:
+            snapshot = await self.cdp.evaluate(READ_SEAT_MAP_JS)
+            if isinstance(snapshot, dict):
+                self._capture_booking_details(snapshot)
+            if self._seat_coordinator is not None:
+                if not isinstance(snapshot, dict) or not snapshot.get("routeOk"):
+                    return False
+                if int(snapshot.get("selectedCount") or 0) != target_count:
+                    return False
+                if not self._claim_seat_plan(list(snapshot.get("seats") or []), []):
+                    await self._resolve_selected_seat_conflict(list(snapshot.get("seats") or []))
+                    return False
+                expected_keys = [
+                    str(seat.get("key") or "") for seat in snapshot.get("seats", [])
+                    if seat.get("selected")
+                ]
+        payload = await self.cdp.evaluate(_click_seat_next_js(target_count, expected_keys))
         if not isinstance(payload, dict) or not payload.get("clicked"):
             return False
         self._seat_next_inflight = True
@@ -1739,6 +2343,20 @@ class ShowtimesTakeoverFlow:
             "sent seat lock immediately."
         )
         return True
+
+    async def _resolve_selected_seat_conflict(self, seats: list[dict[str, Any]]) -> None:
+        if self._seat_coordinator is None:
+            return
+        blocked = self._seat_coordinator.blocked(self._coordinated_event_key, self._seat_owner)
+        conflicts = {str(seat.get("key") or "") for seat in seats if seat.get("selected")} & blocked
+        if not conflicts:
+            return
+        self._seat_blacklist.update(conflicts)
+        await self._clear_selected_seats()
+        self._seat_attempted_keys.clear()
+        self._seat_next_inflight = False
+        self._seat_next_started_at = 0.0
+        self._report("已取消與其他任務衝突的自動選位，下一輪改選不同座位。")
 
     async def _clear_selected_seats(self, max_clicks: int = 10) -> None:
         for _ in range(max_clicks):
@@ -1751,6 +2369,13 @@ class ShowtimesTakeoverFlow:
                 if isinstance(seat, dict) and seat.get("selected")
             ]
             if not selected:
+                if (
+                    self._seat_coordinator is not None
+                    and snapshot.get("mapReady") is True
+                    and not snapshot.get("loading")
+                    and snapshot.get("selectedCount") == 0
+                ):
+                    self._seat_coordinator.release(self._seat_owner)
                 return
             key = str(selected[0].get("key") or "")
             if not key:
@@ -1797,7 +2422,12 @@ class ShowtimesTakeoverFlow:
             return False
         self._seat_map_loading_reported = False
 
+        if self._seat_coordinator is not None and not self._coordinated_event_key:
+            self._claim_seat_plan(seats, [])
+            return False
+
         fallback_target = max(1, int(self.event.ticket_count or 2))
+        self._record_seat_availability(snapshot)
         required_from_page = int(snapshot.get("requiredFromPage") or 0)
         if required_from_page > 0 and required_from_page != fallback_target:
             self._report(
@@ -1818,12 +2448,50 @@ class ShowtimesTakeoverFlow:
         if selected_count == target_count:
             return await self._continue_after_auto_seats(target_count)
 
-        plan = _pick_auto_seat_plan(
-            seats,
-            target_count=target_count,
-            blocked_keys=self._seat_blacklist,
-        )
+        blocked_keys = set(self._seat_blacklist)
+        if self._seat_coordinator is not None:
+            blocked_keys.update(self._seat_coordinator.blocked(
+                self._coordinated_event_key, self._seat_owner,
+            ))
+        seat_mode = self._seat_selection_mode()
+        if seat_mode == "top_right":
+            plan = _pick_top_right_seat_plan(
+                seats,
+                target_count=target_count,
+                blocked_keys=blocked_keys,
+            )
+        elif seat_mode == "center_anchor":
+            seat_anchor = normalize_showtimes_seat_anchor(
+                self.config.showtimes.seat_anchor,
+                required=True,
+            )
+            if _find_anchor_seat(seats, seat_anchor) is None:
+                if not self._seat_anchor_fallback_reported:
+                    self._seat_anchor_fallback_reported = True
+                    self._warn(
+                        f"指定座位 {seat_anchor} 不存在於目前影廳；已改用自動中央選位。"
+                    )
+                plan = _pick_auto_seat_plan(
+                    seats,
+                    target_count=target_count,
+                    blocked_keys=blocked_keys,
+                )
+            else:
+                self._seat_anchor_fallback_reported = False
+                plan = _pick_anchor_seat_plan(
+                    seats,
+                    target_count=target_count,
+                    seat_anchor=seat_anchor,
+                    blocked_keys=blocked_keys,
+                )
+        else:
+            plan = _pick_auto_seat_plan(
+                seats,
+                target_count=target_count,
+                blocked_keys=blocked_keys,
+            )
         if not plan:
+            self._claim_seat_plan(seats, [])
             now = loop.time()
             if not self._seat_unavailable_reported:
                 self._seat_unavailable_reported = True
@@ -1841,6 +2509,9 @@ class ShowtimesTakeoverFlow:
         self._seat_unavailable_reported = False
         self._seat_unavailable_since = 0.0
 
+        if not self._claim_seat_plan(seats, plan):
+            await self._resolve_selected_seat_conflict(seats)
+            return False
         seat_key = plan[0]
         self._seat_attempted_keys.add(seat_key)
         result = await self.cdp.evaluate(_click_one_seat_js(seat_key))
@@ -1882,6 +2553,11 @@ class ShowtimesTakeoverFlow:
                 return True
             await self._click_popup_confirm()
 
+            snapshot = None
+            if self._availability_callback or self._seat_coordinator is not None:
+                snapshot = await self.cdp.evaluate(READ_SEAT_MAP_JS)
+                if isinstance(snapshot, dict):
+                    self._record_seat_availability(snapshot)
             seat_payload = await self.cdp.evaluate(READ_SEAT_STATUS_JS)
             if not isinstance(seat_payload, dict):
                 seat_payload = {}
@@ -1893,7 +2569,25 @@ class ShowtimesTakeoverFlow:
                 self._report(f"Manual seat selection progress: {progress}")
 
             if selected_count >= target_count:
-                if await self._click_next_button("seat selection"):
+                if self._seat_coordinator is not None:
+                    if not isinstance(snapshot, dict) or not snapshot.get("routeOk"):
+                        await asyncio.sleep(0.25)
+                        continue
+                    if int(snapshot.get("selectedCount") or 0) != target_count:
+                        await asyncio.sleep(0.25)
+                        continue
+                    if not self._claim_seat_plan(list(snapshot.get("seats") or []), []):
+                        await asyncio.sleep(0.25)
+                        continue
+                    expected_keys = [
+                        str(seat.get("key") or "") for seat in snapshot.get("seats", [])
+                        if seat.get("selected")
+                    ]
+                    result = await self.cdp.evaluate(_click_seat_next_js(target_count, expected_keys))
+                    continued = isinstance(result, dict) and result.get("clicked")
+                else:
+                    continued = await self._click_next_button("seat selection")
+                if continued:
                     await asyncio.sleep(0.08)
                     return True
 
@@ -1903,8 +2597,8 @@ class ShowtimesTakeoverFlow:
 
     async def _run_state_machine(self) -> bool:
         while not self._stop_requested:
-            await self._wait_page_ready(timeout=1.0)
-            info = await self._read_state()
+            confirm_snapshot = await self._wait_page_ready(timeout=1.0)
+            info = confirm_snapshot or await self._read_state()
             current_url = str(info.get("url") or "")
             state = self._state_from_url(current_url, str(info.get("state") or "unknown"))
             seat_checkout_expired_to_home = (
@@ -1917,6 +2611,7 @@ class ShowtimesTakeoverFlow:
                 self._last_state = state
                 self._report(f"State: {state}")
                 if state == "select_seats":
+                    self._availability_seen.clear()
                     self._seat_checkout_active = True
                     self._seat_blacklist.clear()
                     self._seat_attempted_keys.clear()
@@ -1947,12 +2642,20 @@ class ShowtimesTakeoverFlow:
                 self._concessions_next_started_at = 0.0
 
             if state == "confirm_order":
+                if not await self._wait_for_stable_confirm_order():
+                    continue
                 self.last_success_info = "Reached ShowTimes confirm order page"
                 self._report(
                     "Reached confirm order page. Stopped before touching any payment control; "
                     "continue manually."
                 )
                 return True
+
+            if await self._check_seat_url_arrival(state):
+                continue
+
+            if not self._observe_coordinated_event(current_url):
+                return False
 
             if state == "select_events":
                 validated_event_url = _validated_select_events_url(current_url)
@@ -1989,6 +2692,9 @@ class ShowtimesTakeoverFlow:
                 self._seat_next_inflight = False
                 self._seat_next_started_at = 0.0
                 if no_seat_action in {"retry-ticket", "wait-ticket"}:
+                    if await self._try_seat_url_fallback(current_url, no_seat_action):
+                        await asyncio.sleep(self.timing.ticket_status_scan_seconds)
+                        continue
                     self._ticket_next_inflight = False
                     self._ticket_next_started_at = 0.0
                     self._ticket_popup_confirmed = False
@@ -2008,6 +2714,8 @@ class ShowtimesTakeoverFlow:
             if state != "select_ticket_types" or not self._ticket_popup_confirmed:
                 popup_confirmed = await self._click_popup_confirm()
             if popup_confirmed and state == "select_ticket_types":
+                if self._ticket_quantity_done and self._ticket_next_inflight:
+                    self._ticket_submission_url = current_url
                 # The confirmation is the actual order-submission boundary. Start the
                 # retry cooldown here so a slow response gets the full quiet window.
                 self._ticket_next_inflight = True
@@ -2057,6 +2765,9 @@ class ShowtimesTakeoverFlow:
                 if self._ticket_quantity_done:
                     self._ticket_rows_missing_reported = False
                     if not self._ticket_next_inflight:
+                        if self._seat_url_fallback_enabled:
+                            context = await self.cdp.evaluate(READ_FALLBACK_CONTEXT_JS)
+                            self._ticket_submission_context = context if isinstance(context, dict) else {}
                         self._ticket_next_inflight = await self._click_next_button("ticket type")
                         if self._ticket_next_inflight:
                             self._ticket_popup_confirmed = False
@@ -2065,7 +2776,7 @@ class ShowtimesTakeoverFlow:
                 continue
 
             if state == "select_seats":
-                if self.config.showtimes.manual_seat_selection:
+                if self._seat_selection_mode() == "manual":
                     await self._wait_manual_seat_selection()
                 else:
                     await self._auto_select_seats()
@@ -2094,7 +2805,7 @@ class ShowtimesTakeoverFlow:
 
     async def run(self) -> bool:
         takeover = self.config.showtimes.takeover
-        cdp_url = takeover.resolved_cdp_url()
+        cdp_url = self._target_websocket or takeover.resolved_cdp_url()
         page_filter = takeover.page_url_substring or "showtimes.com.tw/ticketing"
         if self._invalid_sale_time:
             self._report(

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,7 +14,7 @@ from ticket_bot.showtimes_takeover.flow import ShowtimesTakeoverFlow, read_showt
 import ticket_bot.vieshow_takeover_v3.flow as vieshow_flow_module
 
 
-def _make_bot() -> ShowtimesTakeoverFlow:
+def _make_bot(*, observe_confirmation: bool = False) -> ShowtimesTakeoverFlow:
     cfg = AppConfig()
     cfg.showtimes.takeover.enabled = True
     cfg.showtimes.takeover.cdp_url = "http://127.0.0.1:9222"
@@ -27,7 +28,78 @@ def _make_bot() -> ShowtimesTakeoverFlow:
         url="https://www.showtimes.com.tw/ticketing",
         ticket_count=2,
     )
-    return ShowtimesTakeoverFlow(cfg, event, session=SessionConfig())
+    bot = ShowtimesTakeoverFlow(cfg, event, session=SessionConfig())
+    if not observe_confirmation:
+        # Unrelated flow tests mock navigation; observation has dedicated URL-only tests.
+        async def stable_confirmation():
+            return True
+
+        bot._wait_for_stable_confirm_order = stable_confirmation
+    return bot
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("minute", range(60))
+async def test_ticket_retries_normally_every_minute_even_with_legacy_schedule(monkeypatch, minute):
+    bot = _make_bot()
+    # Legacy config must not re-enable the removed 12-minute / low-frequency gate.
+    bot.timing.ticket_release_schedule = True
+    bot._last_state = "select_ticket_types"
+    now = datetime(2026, 9, 15, 14, minute, 30, tzinfo=flow_module.TAIPEI_TIMEZONE)
+    monkeypatch.setattr(flow_module, "datetime", SimpleNamespace(now=lambda _tz: now))
+    ticket_state = {
+        "state": "select_ticket_types",
+        "url": "https://www.showtimes.com.tw/ticketing/cart/selectTicketTypes/4759500",
+    }
+    states = iter([ticket_state, ticket_state, ticket_state, {
+        "state": "confirm_order",
+        "url": "https://www.showtimes.com.tw/ticketing/cart/confirmOrder",
+    }])
+    no_seat_results = iter(["", "retry-ticket", ""])
+    next_calls = []
+    sleeps = []
+
+    async def fake_ready(timeout=1.0):
+        return None
+
+    async def fake_state():
+        return next(states)
+
+    async def fake_no_seat():
+        return next(no_seat_results)
+
+    async def fake_quantity():
+        return True
+
+    async def fake_next(step):
+        next_calls.append(step)
+        return True
+
+    async def fake_popup():
+        return False
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(bot, "_wait_page_ready", fake_ready)
+    monkeypatch.setattr(bot, "_read_state", fake_state)
+    monkeypatch.setattr(bot, "_handle_no_seat_if_present", fake_no_seat)
+    monkeypatch.setattr(bot, "_set_ticket_quantity", fake_quantity)
+    monkeypatch.setattr(bot, "_click_next_button", fake_next)
+    monkeypatch.setattr(bot, "_click_popup_confirm", fake_popup)
+    monkeypatch.setattr(flow_module.asyncio, "sleep", fake_sleep)
+
+    assert await bot._run_state_machine() is True
+    assert next_calls == ["ticket type", "ticket type"]
+    assert sleeps == [bot.timing.ticket_status_scan_seconds] * 3
+
+
+def test_ticket_retry_keeps_inflight_timeout_but_has_no_release_schedule():
+    import inspect
+    source = inspect.getsource(ShowtimesTakeoverFlow._run_state_machine)
+    assert "_ticket_retry_allowed" not in source
+    assert "ticket_next_retry_seconds" in source
+    assert "if not self._ticket_next_inflight:" in source
 
 
 @pytest.mark.asyncio
@@ -392,12 +464,12 @@ def test_pick_ticket_row_prefers_full_ticket():
 
 
 @pytest.mark.asyncio
-async def test_set_special_ticket_quantity_uses_atomic_dom_clicks(monkeypatch):
+async def test_set_movie_ticket_quantity_uses_atomic_dom_clicks(monkeypatch):
     bot = _make_bot()
     rows = iter(
         [
-            [{"rowId": "0", "label": "脫口秀特別場套票", "quantity": 0, "top": 100}],
-            [{"rowId": "0", "label": "脫口秀特別場套票", "quantity": 2, "top": 100}],
+            [{"rowId": "0", "label": "全票", "quantity": 0, "top": 100}],
+            [{"rowId": "0", "label": "全票", "quantity": 2, "top": 100}],
         ]
     )
     calls: list[str] = []
@@ -406,14 +478,14 @@ async def test_set_special_ticket_quantity_uses_atomic_dom_clicks(monkeypatch):
         calls.append(expr)
         if expr == flow_module.READ_TICKET_ROWS_JS:
             return next(rows)
-        if expr == flow_module._set_ticket_quantity_js(0, 2):
+        if expr == flow_module._set_ticket_quantity_js(0, 2, "全票"):
             return {"changed": True, "reason": "ready", "quantity": 2, "target": 2}
         return None
 
     monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
 
     assert await bot._set_ticket_quantity() is True
-    assert flow_module._set_ticket_quantity_js(0, 2) in calls
+    assert flow_module._set_ticket_quantity_js(0, 2, "全票") in calls
     assert "requestAnimationFrame" not in flow_module.SET_TICKET_QUANTITY_JS_TEMPLATE
     assert "MutationObserver" in flow_module.SET_TICKET_QUANTITY_JS_TEMPLATE
 
@@ -423,15 +495,15 @@ async def test_set_ticket_quantity_rejects_zero_after_click_claims_success(monke
     bot = _make_bot()
     rows = iter(
         [
-            [{"rowId": "0", "label": "特別場套票", "quantity": 0, "top": 100}],
-            [{"rowId": "0", "label": "特別場套票", "quantity": 0, "top": 100}],
+            [{"rowId": "0", "label": "全票", "quantity": 0, "top": 100}],
+            [{"rowId": "0", "label": "全票", "quantity": 0, "top": 100}],
         ]
     )
 
     async def fake_evaluate(expr: str):
         if expr == flow_module.READ_TICKET_ROWS_JS:
             return next(rows)
-        if expr == flow_module._set_ticket_quantity_js(0, 2):
+        if expr == flow_module._set_ticket_quantity_js(0, 2, "全票"):
             return {"changed": True, "reason": "ready", "quantity": 2, "target": 2}
         return None
 
@@ -481,7 +553,31 @@ def test_auto_seat_plan_uses_adjacent_seats_without_crossing_aisle():
     ]
 
 
-def test_auto_seat_plan_avoids_leaving_one_empty_seat():
+def test_seat_availability_counts_snapshot_and_deduplicates_own_selection():
+    bot = _make_bot()
+    messages = []
+    bot.set_availability_callback(messages.append)
+    seats = [_seat(4, 1, 0), _seat(4, 2, 36), _seat(4, 3, 72, available=False)]
+    snapshot = {"routeOk": True, "mapReady": True, "seats": seats}
+    bot._record_seat_availability(snapshot)
+    bot._record_seat_availability(snapshot)
+    seats[0].update(selected=True, available=False)
+    bot._record_seat_availability(snapshot)
+    assert len(messages) == 1
+    assert bot.seat_availability_events[0]["available_count"] == 2
+    seats[2]["available"] = True
+    bot._record_seat_availability(snapshot)
+    assert len(messages) == 2
+    assert bot.seat_availability_events[1]["available_count"] == 2
+    bot._record_seat_availability({"routeOk": True, "mapReady": False, "seats": []})
+    bot._record_seat_availability(snapshot)
+    assert len(messages) == 2
+    bot._record_seat_availability({"routeOk": True, "mapReady": True, "seats": []})
+    bot._record_seat_availability(snapshot)
+    assert len(messages) == 3
+
+
+def test_auto_seat_plan_prefers_center_over_avoiding_one_empty_seat():
     seats = [
         _seat(10, 1, 0),
         _seat(10, 2, 36),
@@ -491,8 +587,8 @@ def test_auto_seat_plan_avoids_leaving_one_empty_seat():
     ]
 
     assert flow_module._pick_auto_seat_plan(seats, target_count=2) == [
-        "座位 10排4號",
-        "座位 10排5號",
+        "座位 10排2號",
+        "座位 10排3號",
     ]
 
 
@@ -534,7 +630,7 @@ def test_auto_seat_plan_prefers_row_four_center_for_one_ticket():
     assert flow_module._pick_auto_seat_plan(seats, target_count=1) == ["座位 4排3號"]
 
 
-def test_auto_seat_plan_moves_sideways_in_row_four_before_other_rows():
+def test_auto_seat_plan_prefers_nearby_row_center_over_sideways_on_equal_distance():
     seats = [
         _seat(row, number, (number - 1) * 36, top=row * 40)
         for row in (3, 4, 5)
@@ -547,7 +643,86 @@ def test_auto_seat_plan_moves_sideways_in_row_four_before_other_rows():
         for seat in seats
     ]
 
+    assert flow_module._pick_auto_seat_plan(seats, target_count=1) == ["座位 5排3號"]
+
+
+def test_auto_seat_plan_prefers_nearby_center_over_row_four_edge():
+    seats = [
+        _seat(
+            row, number, (number - 1) * 36, top=row * 40,
+            available=row != 4 or number == 1,
+        )
+        for row in (4, 5)
+        for number in range(1, 10)
+    ]
+
+    assert flow_module._pick_auto_seat_plan(seats, target_count=1) == ["座位 5排5號"]
+
+
+def test_auto_seat_plan_does_not_choose_edge_to_avoid_orphan():
+    seats = [_seat(4, number, (number - 1) * 36) for number in range(1, 5)]
+
     assert flow_module._pick_auto_seat_plan(seats, target_count=1) == ["座位 4排2號"]
+
+
+def test_auto_seat_plan_prefers_nearby_central_pair_over_row_four_edge_pair():
+    seats = [
+        _seat(
+            row, number, (number - 1) * 36, top=row * 40,
+            available=row != 4 or number <= 2,
+        )
+        for row in (4, 5)
+        for number in range(1, 11)
+    ]
+
+    assert flow_module._pick_auto_seat_plan(seats, target_count=2) == [
+        "座位 5排5號", "座位 5排6號",
+    ]
+
+
+def test_auto_seat_plan_scattered_fallback_stays_near_center():
+    seats = [
+        _seat(
+            row, number, (number - 1) * 36, top=row * 40,
+            available=(row, number) in {(4, 1), (4, 9), (5, 5), (6, 5)},
+        )
+        for row in (4, 5, 6)
+        for number in range(1, 10)
+    ]
+
+    assert flow_module._pick_auto_seat_plan(seats, target_count=2) == [
+        "座位 5排5號", "座位 6排5號",
+    ]
+
+
+def test_auto_seat_plan_keeps_adjacent_priority_over_central_scattered_seats():
+    seats = [
+        _seat(
+            row, number, (number - 1) * 36, top=row * 40,
+            available=(row, number) in {(4, 5), (5, 5), (6, 5), (6, 6)},
+        )
+        for row in (4, 5, 6)
+        for number in range(1, 10)
+    ]
+
+    assert flow_module._pick_auto_seat_plan(seats, target_count=2) == [
+        "座位 6排5號", "座位 6排6號",
+    ]
+
+
+def test_auto_seat_plan_skips_other_jobs_seats_without_moving_to_row_four_edge():
+    seats = [
+        _seat(
+            row, number, (number - 1) * 36, top=row * 40,
+            available=row != 4 or number == 1,
+        )
+        for row in (4, 5)
+        for number in range(1, 10)
+    ]
+
+    assert flow_module._pick_auto_seat_plan(
+        seats, target_count=1, blocked_keys={"座位 5排5號"},
+    ) == ["座位 5排4號"]
 
 
 def test_auto_seat_plan_prefers_centered_pair_in_row_four():
@@ -573,6 +748,115 @@ def test_auto_seat_plan_measures_center_from_sold_seats_too():
     ]
 
     assert flow_module._pick_auto_seat_plan(seats, target_count=1) == ["座位 4排2號"]
+
+
+def test_anchor_seat_plan_starts_at_the_exact_requested_seat():
+    seats = [
+        _seat(row, number, (number - 1) * 36, top=row * 40)
+        for row in (3, 4, 5)
+        for number in range(1, 6)
+    ]
+
+    assert flow_module._pick_anchor_seat_plan(
+        seats,
+        target_count=1,
+        seat_anchor="4-3",
+    ) == ["座位 4排3號"]
+
+
+def test_anchor_seat_plan_spirals_out_from_an_unavailable_anchor():
+    seats = [
+        _seat(row, number, (number - 1) * 36, top=row * 40)
+        for row in (3, 4, 5)
+        for number in range(1, 6)
+    ]
+    seats = [
+        {**seat, "available": False}
+        if seat["key"] == "座位 4排3號"
+        else seat
+        for seat in seats
+    ]
+
+    assert flow_module._pick_anchor_seat_plan(
+        seats,
+        target_count=1,
+        seat_anchor="4排3號",
+    ) == ["座位 4排4號"]
+
+
+def test_anchor_seat_plan_prefers_nearest_contiguous_group():
+    seats = [_seat(4, number, (number - 1) * 36, top=160) for number in range(1, 7)]
+
+    assert flow_module._pick_anchor_seat_plan(
+        seats,
+        target_count=2,
+        seat_anchor="4排3號",
+    ) == ["座位 4排3號", "座位 4排4號"]
+
+
+def test_anchor_seat_plan_falls_back_to_scattered_seats_in_spiral_order():
+    seats = [
+        _seat(4, 2, 36, top=160),
+        _seat(4, 3, 72, top=160, available=False),
+        _seat(4, 4, 144, top=160),
+        _seat(5, 3, 72, top=200),
+    ]
+
+    assert flow_module._pick_anchor_seat_plan(
+        seats,
+        target_count=2,
+        seat_anchor="4排3號",
+    ) == ["座位 5排3號", "座位 4排2號"]
+
+
+def test_top_right_seat_plan_ignores_adjacency_and_uses_visual_position():
+    seats = [
+        _seat(1, 1, 0, top=40),
+        _seat(1, 9, 300, top=40),
+        _seat(1, 5, 150, top=40, available=False),
+        _seat(2, 12, 360, top=80),
+    ]
+
+    assert flow_module._pick_top_right_seat_plan(seats, target_count=2) == [
+        "座位 1排9號",
+        "座位 1排1號",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_anchor_mode_warns_once_and_falls_back_to_auto_center(monkeypatch):
+    bot = _make_bot()
+    bot.config.showtimes.manual_seat_selection = False
+    bot.config.showtimes.seat_selection_mode = "center_anchor"
+    bot.config.showtimes.seat_anchor = "9排9號"
+    bot.event.ticket_count = 1
+    seats = [_seat(4, number, (number - 1) * 36, top=160) for number in range(1, 6)]
+    warnings: list[str] = []
+    clicks: list[str] = []
+    bot.set_warning_callback(warnings.append)
+
+    async def fake_evaluate(expr: str):
+        if expr == flow_module.READ_SEAT_MAP_JS:
+            return {
+                "routeOk": True,
+                "mapReady": True,
+                "selectedCount": 0,
+                "requiredFromPage": 1,
+                "seats": seats,
+            }
+        if expr == flow_module._click_one_seat_js("座位 4排3號"):
+            clicks.append("座位 4排3號")
+            return {"clicked": True, "before": 0, "after": 1}
+        if expr == flow_module._click_seat_next_js(1):
+            return {"clicked": True, "selectedCount": 1, "target": 1, "label": "下一步"}
+        return None
+
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+
+    assert await bot._auto_select_seats() is True
+    assert clicks == ["座位 4排3號"]
+    assert len(warnings) == 1
+    assert "9排9號" in warnings[0]
 
 
 @pytest.mark.asyncio
@@ -793,9 +1077,195 @@ async def test_run_state_machine_happy_path(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_transient_confirm_order_resumes_concessions_before_reporting_success(monkeypatch):
+    bot = _make_bot(observe_confirmation=True)
+    confirm_url = "https://www.showtimes.com.tw/ticketing/cart/confirmOrder"
+    concessions_url = "https://www.showtimes.com.tw/ticketing/cart/selectConcessions"
+    current_url = confirm_url
+    bounced = False
+    clock = [0.0]
+    next_calls: list[str] = []
+
+    async def fake_wait_page_ready(timeout=1.5):  # noqa: ARG001
+        return None
+
+    async def fake_read_state():
+        return {"url": current_url}
+
+    async def fake_evaluate(expression):
+        nonlocal current_url, bounced
+        assert expression == 'String(location.href || "")'
+        if not bounced:
+            bounced = True
+            current_url = concessions_url
+        return current_url
+
+    async def fake_next(step_name):
+        nonlocal current_url
+        assert current_url == concessions_url
+        next_calls.append(step_name)
+        current_url = confirm_url
+        return True
+
+    async def fake_false():
+        assert current_url != confirm_url
+        return False
+
+    async def fake_sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
+    monkeypatch.setattr(bot, "_read_state", fake_read_state)
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+    monkeypatch.setattr(bot, "_click_next_button", fake_next)
+    monkeypatch.setattr(bot, "_click_popup_confirm", fake_false)
+    monkeypatch.setattr(bot, "_handle_no_seat_if_present", fake_false)
+    monkeypatch.setattr(flow_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(
+        flow_module.asyncio, "get_running_loop", lambda: SimpleNamespace(time=lambda: clock[0])
+    )
+
+    assert await bot._run_state_machine() is True
+    assert next_calls == ["concessions"]
+    assert clock[0] >= 3.2
+
+
+@pytest.mark.asyncio
+async def test_confirm_order_bounce_home_restores_event_captured_in_this_run(monkeypatch):
+    bot = _make_bot(observe_confirmation=True)
+    event_url = "https://www.showtimes.com.tw/ticketing/selectEvents/91/13018?date=2026-09-15"
+    home_url = "https://www.showtimes.com.tw/ticketing?cid=91"
+    confirm_url = "https://www.showtimes.com.tw/ticketing/cart/confirmOrder"
+    current_url = event_url
+    clock = [0.0]
+    bounced = False
+    restored: list[str] = []
+
+    async def fake_wait_page_ready(timeout=1.5):  # noqa: ARG001
+        return None
+
+    async def fake_read_state():
+        if current_url == home_url and clock[0] > 1:
+            bot.request_stop()  # Fail finitely if a transient confirmation leaves us idling.
+        return {"url": current_url}
+
+    async def fake_evaluate(expression):
+        nonlocal current_url, bounced
+        assert expression == 'String(location.href || "")'
+        if not bounced:
+            bounced = True
+            current_url = home_url
+        return current_url
+
+    async def fake_showtime():
+        nonlocal current_url
+        assert current_url == event_url
+        current_url = confirm_url
+        return True
+
+    async def fake_restore():
+        nonlocal current_url
+        assert current_url == home_url
+        restored.append(bot._target_event_url)
+        current_url = bot._target_event_url
+        return True
+
+    async def fake_false():
+        assert current_url != confirm_url
+        return False
+
+    async def fake_true():
+        return True
+
+    async def fake_sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
+    monkeypatch.setattr(bot, "_read_state", fake_read_state)
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+    monkeypatch.setattr(bot, "_click_showtime", fake_showtime)
+    monkeypatch.setattr(bot, "_navigate_to_saved_event_page", fake_restore)
+    monkeypatch.setattr(bot, "_wait_for_sale_window", fake_true)
+    monkeypatch.setattr(bot, "_click_popup_confirm", fake_false)
+    monkeypatch.setattr(bot, "_handle_no_seat_if_present", fake_false)
+    monkeypatch.setattr(bot, "_dismiss_presale_if_present", fake_false)
+    monkeypatch.setattr(flow_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(
+        flow_module.asyncio, "get_running_loop", lambda: SimpleNamespace(time=lambda: clock[0])
+    )
+
+    assert await bot._run_state_machine() is True
+    assert restored == [event_url]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "observed_url,target_url",
+    [
+        ("https://www.showtimes.com.tw/ticketing", ""),
+        ("https://www.showtimes.com.tw/ticketing", "https://example.com/ticketing/selectEvents/91/1"),
+        ("https://example.com/ticketing", "https://www.showtimes.com.tw/ticketing/selectEvents/91/1"),
+        (
+            "https://www.showtimes.com.tw/ticketing/selectEvents/91/2",
+            "https://www.showtimes.com.tw/ticketing/selectEvents/91/1",
+        ),
+    ],
+)
+async def test_confirm_order_observer_never_guesses_event_restore(monkeypatch, observed_url, target_url):
+    bot = _make_bot(observe_confirmation=True)
+    bot._target_event_url = target_url
+
+    async def fake_evaluate(expression):
+        assert expression == 'String(location.href || "")'
+        return observed_url
+
+    async def fake_sleep(_seconds):
+        return None
+
+    def fail_restore():
+        raise AssertionError("Restore requires a recognized home and this run's captured safe event")
+
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+    monkeypatch.setattr(bot, "_queue_event_restore", fail_restore)
+    monkeypatch.setattr(flow_module.asyncio, "sleep", fake_sleep)
+
+    assert await bot._wait_for_stable_confirm_order() is False
+    assert bot._target_event_url == target_url
+    assert bot._event_restore_pending is False
+
+
+@pytest.mark.asyncio
+async def test_confirmation_seen_during_page_ready_enters_observer_without_second_read(monkeypatch):
+    bot = _make_bot(observe_confirmation=True)
+    read_calls = 0
+    observations: list[str] = []
+
+    async def fake_read_state():
+        nonlocal read_calls
+        read_calls += 1
+        assert read_calls == 1, "Do not discard a confirmation snapshot with a second state read"
+        return {"url": "https://www.showtimes.com.tw/ticketing/cart/confirmOrder"}
+
+    async def fake_observer():
+        observations.append("observed")
+        bot.request_stop()
+        return False
+
+    monkeypatch.setattr(bot, "_read_state", fake_read_state)
+    monkeypatch.setattr(bot, "_wait_for_stable_confirm_order", fake_observer)
+
+    assert await bot._run_state_machine() is False
+    assert read_calls == 1
+    assert observations == ["observed"]
+
+
+@pytest.mark.asyncio
 async def test_confirm_order_stops_before_any_click_or_dom_action(monkeypatch):
-    bot = _make_bot()
+    bot = _make_bot(observe_confirmation=True)
     reports: list[str] = []
+    clock = [0.0]
+    url_reads: list[float] = []
+    sleeps: list[float] = []
 
     async def fake_wait_page_ready(timeout: float = 1.5):  # noqa: ARG001
         return None
@@ -811,9 +1281,19 @@ async def test_confirm_order_stops_before_any_click_or_dom_action(monkeypatch):
             "confirmOrder must stop before any DOM, click, reload, or restore action"
         )
 
+    async def fake_evaluate(expression):
+        assert expression == 'String(location.href || "")'
+        url_reads.append(clock[0])
+        return "https://www.showtimes.com.tw/ticketing/cart/confirmOrder"
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        clock[0] += seconds
+
     monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
     monkeypatch.setattr(bot, "_read_state", fake_read_state)
-    monkeypatch.setattr(bot.cdp, "evaluate", fail_if_called)
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+    monkeypatch.setattr(bot.cdp, "_send", fail_if_called)
     monkeypatch.setattr(bot, "_click_popup_confirm", fail_if_called)
     monkeypatch.setattr(bot, "_handle_no_seat_if_present", fail_if_called)
     monkeypatch.setattr(bot, "_dismiss_presale_if_present", fail_if_called, raising=False)
@@ -823,10 +1303,90 @@ async def test_confirm_order_stops_before_any_click_or_dom_action(monkeypatch):
     monkeypatch.setattr(bot, "_navigate_to_saved_event_page", fail_if_called)
     monkeypatch.setattr(bot, "_resume_saved_event_page", fail_if_called)
     monkeypatch.setattr(bot, "_report", reports.append)
+    monkeypatch.setattr(flow_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(
+        flow_module.asyncio, "get_running_loop", lambda: SimpleNamespace(time=lambda: clock[0])
+    )
 
     assert await bot._run_state_machine() is True
+    assert clock[0] == pytest.approx(3.0)
+    assert len(url_reads) >= 15
+    assert all(0 < seconds <= 0.2 for seconds in sleeps)
     assert bot.last_success_info == "Reached ShowTimes confirm order page"
     assert any("Stopped before touching any payment control" in item for item in reports)
+
+
+@pytest.mark.asyncio
+async def test_confirm_order_observation_honors_stop_without_success(monkeypatch):
+    bot = _make_bot(observe_confirmation=True)
+    clock = [0.0]
+
+    async def fake_wait_page_ready(timeout=1.5):  # noqa: ARG001
+        return None
+
+    async def fake_read_state():
+        return {"url": "https://www.showtimes.com.tw/ticketing/cart/confirmOrder"}
+
+    async def stop_during_wait(seconds):
+        clock[0] += seconds
+        bot.request_stop()
+
+    async def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("A stopped confirmation observer must not touch the browser")
+
+    monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
+    monkeypatch.setattr(bot, "_read_state", fake_read_state)
+    monkeypatch.setattr(bot.cdp, "evaluate", fail_if_called)
+    monkeypatch.setattr(bot.cdp, "_send", fail_if_called)
+    monkeypatch.setattr(flow_module.asyncio, "sleep", stop_during_wait)
+    monkeypatch.setattr(
+        flow_module.asyncio, "get_running_loop", lambda: SimpleNamespace(time=lambda: clock[0])
+    )
+
+    assert await bot._run_state_machine() is False
+    assert bot.last_success_info == ""
+    assert clock[0] == pytest.approx(0.2)
+
+
+@pytest.mark.asyncio
+async def test_confirm_order_observation_cdp_error_never_enters_reload_recovery(monkeypatch):
+    bot = _make_bot(observe_confirmation=True)
+    warnings: list[str] = []
+    commands: list[str] = []
+
+    async def fake_connect(**_kwargs):
+        return SimpleNamespace(url="https://www.showtimes.com.tw/ticketing/cart/confirmOrder")
+
+    async def fake_wait_page_ready(timeout=1.5):  # noqa: ARG001
+        return None
+
+    async def fake_read_state():
+        return {"url": "https://www.showtimes.com.tw/ticketing/cart/confirmOrder"}
+
+    async def fail_evaluate(expression):
+        assert expression == 'String(location.href || "")'
+        raise CDPError("Read failed")
+
+    async def fake_send(method, _params):
+        commands.append(method)
+        assert method == "Page.enable"
+
+    async def fake_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(bot.cdp, "connect", fake_connect)
+    monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
+    monkeypatch.setattr(bot, "_read_state", fake_read_state)
+    monkeypatch.setattr(bot.cdp, "evaluate", fail_evaluate)
+    monkeypatch.setattr(bot.cdp, "_send", fake_send)
+    monkeypatch.setattr(bot, "_warn", warnings.append)
+    monkeypatch.setattr(flow_module.asyncio, "sleep", fake_sleep)
+
+    assert await bot.run() is False
+    assert bot._stop_requested is True
+    assert bot.last_success_info == ""
+    assert commands == ["Page.enable"]
+    assert len(warnings) == 1
 
 
 @pytest.mark.asyncio
@@ -1191,7 +1751,7 @@ async def test_ticket_revalidates_reset_quantity_before_resubmission(monkeypatch
         nonlocal quantity
         if expr == flow_module.READ_TICKET_ROWS_JS:
             return [{"rowId": "0", "label": "全票", "quantity": quantity}]
-        if expr == flow_module._set_ticket_quantity_js(0, 2):
+        if expr == flow_module._set_ticket_quantity_js(0, 2, "全票"):
             calls.append("restore-quantity")
             quantity = 2
             return {"quantity": quantity, "changed": True}
