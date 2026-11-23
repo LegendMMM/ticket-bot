@@ -98,3 +98,49 @@ async def test_discord_embed_fields(httpx_mock):
     fields = {f["name"]: f["value"] for f in body["embeds"][0]["fields"]}
     assert fields["平台"] == "tixcraft"
     assert fields["狀態"] == "搶票成功"
+
+
+@pytest.mark.asyncio
+async def test_discord_mentions_only_the_requested_user(httpx_mock):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(204)
+
+    httpx_mock.add_callback(handler, url="https://discord.com/api/webhooks/mention")
+
+    await send_discord(
+        webhook_url="https://discord.com/api/webhooks/mention",
+        event_name="ShowTimes monitor",
+        platform="showtimes",
+        mention_user_id="123456789012345678",
+    )
+
+    import json
+    body = json.loads(requests[0].content)
+    assert body["content"] == "<@123456789012345678>"
+    assert body["allowed_mentions"] == {
+        "parse": [],
+        "users": ["123456789012345678"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_showtimes_completion_details_do_not_claim_payment(httpx_mock):
+    import json
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(204)
+
+    httpx_mock.add_callback(handler, url="https://discord.com/api/webhooks/details")
+    await send_discord(
+        "https://discord.com/api/webhooks/details", "電影活動",
+        platform="showtimes", details="場次：19:00\n選取座位：4排8號",
+    )
+    body = json.loads(requests[0].content)
+    description = body["embeds"][0]["description"]
+    assert "4排8號" in description
+    assert "尚未送出最終訂單或付款" in description
