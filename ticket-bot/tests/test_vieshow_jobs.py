@@ -292,3 +292,15 @@ def test_navigate_sends_chrome_to_a_case_page(app, monkeypatch):
     app.extensions["vieshow"].state["running"] = True
     assert client.post("/api/navigate", json={"url": SHOWTIME_PAGE}).status_code == 409
     assert len(calls) == 1
+
+
+def test_up_to_twelve_tasks_with_distinct_ports(app):
+    from ticket_bot.web.jobs import MAX_JOBS
+
+    client = app.test_client()
+    created = [client.post("/api/jobs", json={}).get_json() for _ in range(MAX_JOBS - 1)]
+    assert MAX_JOBS == 12
+    assert len({job["debug_port"] for job in created}) == MAX_JOBS - 1
+    assert len(client.get("/api/jobs").get_json()["jobs"]) == 12
+    response = client.post("/api/jobs", json={})
+    assert response.status_code == 400 and "12" in response.get_json()["error"]

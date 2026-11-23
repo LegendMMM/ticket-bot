@@ -11,6 +11,10 @@ from uuid import uuid4
 from ticket_bot.web.storage import SettingsStore, atomic_write
 
 
+# Including the main task. Each task gets its own Chrome port (9400+) and profile.
+MAX_JOBS = 12
+
+
 @dataclass
 class Job:
     id: str
@@ -47,8 +51,8 @@ class JobRegistry:
 
     def create(self, name: str = "") -> Job:
         with self.lock:
-            if len(self.jobs) >= 8:
-                raise ValueError("最多同時保留 8 個任務，避免過度佔用電腦資源")
+            if len(self.jobs) >= MAX_JOBS:
+                raise ValueError(f"最多同時保留 {MAX_JOBS} 個任務，避免過度佔用電腦資源")
             used = {job.debug_port for job in self.jobs.values()}
             used.add(int(self.jobs["default"].settings.read().get("attach_debug_port", 9222)))
             port = next((p for p in range(9400, 10000) if p not in used and not self.port_open(p)), None)
