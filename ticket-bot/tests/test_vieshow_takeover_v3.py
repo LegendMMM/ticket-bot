@@ -58,7 +58,7 @@ async def test_showtime_becomes_clickable_after_inventory_refresh(monkeypatch):
     assert await bot._click_showtime() is False
     unavailable = False
     assert await bot._click_showtime() is True
-    assert clicks == [(200.0, 620.0)]
+    assert clicks == [(200.0, 620.0, "")]
 
 
 @pytest.mark.asyncio
@@ -262,7 +262,7 @@ async def test_continue_waits_while_navigating_and_retries_fast_when_nothing_hap
     async def arm():
         return "t1"
 
-    async def navigation_state(token):
+    async def navigation_state(token, since=None):
         return nav[0]
 
     monkeypatch.setattr(flow_module.asyncio, "get_running_loop", lambda: FakeLoop())
@@ -670,7 +670,7 @@ async def test_select_available_seat_prefers_map_center(monkeypatch):
     bot = _make_bot()
     clicks: list[tuple[float, float]] = []
 
-    async def fake_move_and_click(x: float, y: float):
+    async def fake_move_and_click(x: float, y: float, path: str = ""):
         clicks.append((x, y))
 
     async def fake_sleep(_value: float):
@@ -724,7 +724,7 @@ async def test_click_no_seat_ok_if_present(monkeypatch):
             return {"x": 500, "y": 520}
         return None
 
-    async def fake_move_and_click(x: float, y: float):
+    async def fake_move_and_click(x: float, y: float, path: str = ""):
         events.append(f"click:{x}:{y}")
         return None
 
@@ -829,11 +829,11 @@ async def test_ticket_showtime_uses_retry_delay(monkeypatch):
 
     waits: list[float] = []
 
-    async def fake_wait_navigation_start(token, timeout):
-        waits.append(timeout)
+    async def fake_wait_navigation(token, start_timeout, since=None):
+        waits.append(start_timeout)
         return True
 
-    monkeypatch.setattr(bot, "_wait_navigation_start", fake_wait_navigation_start)
+    monkeypatch.setattr(bot, "_wait_navigation", fake_wait_navigation)
     result = await bot._run_state_machine()
 
     assert result is True

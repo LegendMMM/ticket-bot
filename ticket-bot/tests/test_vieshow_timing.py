@@ -149,26 +149,22 @@ def test_network_requests_after_a_click_count_as_busy(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_rules_box_is_scrolled_into_view_before_the_click(monkeypatch):
+async def test_rules_box_is_clicked_as_an_element_without_scrolling(monkeypatch):
     bot = _bot()
     calls: list[str] = []
     reads = iter([
-        [{"checked": False, "x": 300, "y": 2400}],  # below the fold
-        [{"checked": False, "x": 300, "y": 400}],   # after scrolling
-        [{"checked": True, "x": 300, "y": 400}],
+        [{"checked": False, "x": 300, "y": 2400, "path": "html > body > input:nth-of-type(1)"}],  # below the fold
+        [{"checked": True, "x": 300, "y": 2400, "path": "html > body > input:nth-of-type(1)"}],
     ])
 
     async def evaluate(expr):
-        if expr is flow_module.SCROLL_CHECKBOX_INTO_VIEW_JS:
-            calls.append("scroll")
-            return True
         if expr is flow_module.READ_CHECKBOXES_JS:
             calls.append("read")
             return next(reads)
         raise AssertionError(expr)
 
-    async def click(x, y):
-        calls.append(f"click:{x:g},{y:g}")
+    async def click(x, y, path=""):
+        calls.append(f"click:{path}")
 
     async def fake_sleep(_):
         return None
@@ -177,7 +173,66 @@ async def test_rules_box_is_scrolled_into_view_before_the_click(monkeypatch):
     monkeypatch.setattr(bot, "_move_and_click", click)
     monkeypatch.setattr(flow_module.asyncio, "sleep", fake_sleep)
     assert await bot._click_rules_agree() is True
-    assert calls == ["read", "scroll", "read", "click:300,400", "read"]
+    assert calls == ["read", "click:html > body > input:nth-of-type(1)", "read"]
+    assert "scrollIntoView" not in flow_module.READ_CHECKBOXES_JS
+
+
+@pytest.mark.asyncio
+async def test_click_uses_the_element_not_screen_coordinates(monkeypatch):
+    """A 428 px tall window put the 15:30 button at y=485, outside the window:
+    mouse events there hit nothing. The element is clicked directly instead."""
+    bot = _bot()
+    evaluated: list[str] = []
+    mouse: list[str] = []
+
+    async def evaluate(expr):
+        evaluated.append(expr)
+        return True
+
+    async def dispatch(kind, x, y, **kwargs):
+        mouse.append(kind)
+
+    monkeypatch.setattr(bot.cdp, "evaluate", evaluate)
+    monkeypatch.setattr(bot.cdp, "dispatch_mouse_event", dispatch)
+    await bot._move_and_click(69, 485, "html > body > a:nth-of-type(3)")
+    assert mouse == []
+    assert len(evaluated) == 1 and "el.click()" in evaluated[0] and "a:nth-of-type(3)" in evaluated[0]
+
+
+@pytest.mark.asyncio
+async def test_click_falls_back_to_coordinates_only_when_the_element_is_gone(monkeypatch):
+    bot = _bot()
+    mouse: list[str] = []
+
+    async def gone(expr):
+        return False
+
+    async def dispatch(kind, x, y, **kwargs):
+        mouse.append(kind)
+
+    async def fake_sleep(_):
+        return None
+
+    monkeypatch.setattr(bot.cdp, "evaluate", gone)
+    monkeypatch.setattr(bot.cdp, "dispatch_mouse_event", dispatch)
+    monkeypatch.setattr(flow_module.asyncio, "sleep", fake_sleep)
+    await bot._move_and_click(10, 20, "html > body > a:nth-of-type(9)")
+    assert mouse == ["mouseMoved", "mousePressed", "mouseReleased"]
+
+    async def torn_down(expr):
+        raise RuntimeError("Execution context was destroyed")  # the click navigated away
+
+    mouse.clear()
+    monkeypatch.setattr(bot.cdp, "evaluate", torn_down)
+    await bot._move_and_click(10, 20, "html > body > a:nth-of-type(9)")
+    assert mouse == []  # never a second click
+
+
+def test_every_click_finder_reports_an_element_path():
+    for name in ("READ_SHOWTIME_OPTIONS_JS", "READ_CHECKBOXES_JS", "READ_BOOKING_OPTION_CARD_JS",
+                 "READ_PRIMARY_CONTINUE_BUTTON_JS", "READ_NO_SEAT_OK_BUTTON_JS", "READ_SEAT_INVENTORY_JS"):
+        js = getattr(flow_module, name)
+        assert "pathOf" in js and "scrollIntoView" not in js, name
 
 
 def test_fallback_tick_never_unticks_the_box():
@@ -209,3 +264,101 @@ def test_cdp_engine_hands_protocol_events_to_the_listener():
     engine.event_listener = seen.append
     assert asyncio.run(engine._send("Runtime.evaluate")) == {"ok": True}  # noqa: SLF001
     assert seen and seen[0]["method"] == "Network.requestWillBeSent"
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def time(self):
+        return self.now
+
+
+async def _run_wait(monkeypatch, states, start_timeout=1.0, finish_timeout=8.0):
+    """Drive _wait_navigation with a scripted sequence of navigation states."""
+    bot = _bot()
+    clock = _Clock()
+    seen = iter(states)
+    calls = []
+
+    async def navigation_state(token, since=None):
+        state = next(seen, states[-1])
+        calls.append(state)
+        return state
+
+    async def fake_sleep(seconds):
+        clock.now += seconds
+
+    monkeypatch.setattr(flow_module.asyncio, "get_running_loop", lambda: clock)
+    monkeypatch.setattr(flow_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(bot, "_navigation_state", navigation_state)
+    result = await bot._wait_navigation("vs1", start_timeout, since=0.0, finish_timeout=finish_timeout)
+    return result, clock.now, calls
+
+
+@pytest.mark.asyncio
+async def test_wait_navigation_waits_for_the_new_page_not_just_the_start(monkeypatch):
+    # Starts leaving, stays on the old page for a while, then the new page arrives.
+    result, elapsed, calls = await _run_wait(monkeypatch, ["idle", "busy"] + ["busy"] * 30 + ["new"])
+    assert result is True
+    assert calls[-1] == "new" and elapsed > 1.0  # did not give up when the start window passed
+
+
+@pytest.mark.asyncio
+async def test_wait_navigation_gives_up_quickly_when_the_click_did_nothing(monkeypatch):
+    result, elapsed, _ = await _run_wait(monkeypatch, ["idle"], start_timeout=1.0)
+    assert result is False and 1.0 <= elapsed < 1.2
+
+
+@pytest.mark.asyncio
+async def test_wait_navigation_caps_a_navigation_that_never_lands(monkeypatch):
+    result, elapsed, _ = await _run_wait(monkeypatch, ["busy"], finish_timeout=8.0)
+    assert result is False and 8.0 <= elapsed < 8.2
+
+
+@pytest.mark.asyncio
+async def test_showtime_is_not_clicked_again_while_its_navigation_is_in_flight(monkeypatch):
+    """Regression: the old page stays 'complete' until the response arrives; the
+    bot used to see it, click again and abort the navigation (35 clicks)."""
+    bot = _bot()
+    clock = _Clock()
+    clicks = []
+    states = iter(["busy"] * 20 + ["new"])
+    pages = iter([
+        {"state": "ticket_showtime", "url": "https://www.vscinemas.com.tw/vsTicketing/ticketing/ticket.aspx?movie=1"},
+        {"state": "order_confirm", "url": "https://sales.vscinemas.com.tw/VieShowTicketT2/Home/OrderConfirm"},
+    ])
+
+    async def ready(timeout):
+        return next(pages)
+
+    async def click():
+        clicks.append(clock.now)
+        return True
+
+    async def navigation_state(token, since=None):
+        return next(states, "new")
+
+    async def nothing(*_args, **_kwargs):
+        return False
+
+    async def sale_open():
+        return True
+
+    async def arm():
+        return "vs1"
+
+    async def fake_sleep(seconds):
+        clock.now += seconds
+
+    monkeypatch.setattr(flow_module.asyncio, "get_running_loop", lambda: clock)
+    monkeypatch.setattr(flow_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(bot, "_wait_page_ready", ready)
+    monkeypatch.setattr(bot, "_wait_for_sale_window", sale_open)
+    monkeypatch.setattr(bot, "_click_no_seat_ok_if_present", nothing)
+    monkeypatch.setattr(bot, "_close_dialog_if_present", nothing)
+    monkeypatch.setattr(bot, "_arm_navigation_probe", arm)
+    monkeypatch.setattr(bot, "_click_showtime", click)
+    monkeypatch.setattr(bot, "_navigation_state", navigation_state)
+    assert await bot._run_state_machine() is True
+    assert len(clicks) == 1

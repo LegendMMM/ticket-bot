@@ -21,6 +21,9 @@ CDP_RECOVERY_DELAY_SECONDS = 1.0
 # After clicking a "continue" button, wait for the URL to change instead of
 # clicking again. VieShow's ticket -> seat navigation takes ~2.5s in practice.
 CONTINUE_RETRY_INTERVAL_SECONDS = VieShowTiming.continue_max_wait
+# Once a click started a navigation, never click again before the new page
+# arrives (a re-click aborts the request in flight); give up after this long.
+NAVIGATION_FINISH_TIMEOUT_SECONDS = 8.0
 SITE_ERROR_BACKOFF_SECONDS = (5.0, 10.0, 20.0, 30.0)
 STATE_LABEL = {
     "ticket_showtime": "場次", "booking_option": "購票方式", "booking_rules": "訂票規定",
@@ -54,7 +57,7 @@ READ_NAV_PROBE_JS = """
   } catch (e) {}
   const jq = window.jQuery && Number(window.jQuery.active || 0) > 0;
   return {token: probe ? String(probe.token || "") : "", nav: !!(probe && probe.nav),
-          busy: asyncPostBack || !!jq, ready: String(document.readyState || "")};
+          busy: asyncPostBack || !!jq, ready: String(document.readyState || ""), href: String(location.href || "")};
 })()
 """
 CONTINUE_MAX_CLICKS_PER_PAGE = 0  # 0 = unlimited (keep retrying until seats appear)
@@ -135,8 +138,34 @@ LOGIN_ISHOW_JS = """
 """
 
 
+# Click targets are clicked as elements (element.click()), the way the
+# ShowTimes flow does it, not with mouse events at screen coordinates: a target
+# below the fold of a short window (428 px) was never hit by a coordinate click.
+# Finders return a CSS path (``pathOf``) next to the coordinates; coordinates
+# are only a fallback when the element can no longer be found.
+CLICK_ELEMENT_JS = """
+((path) => {
+  const el = path ? document.querySelector(path) : null;
+  if (!el || !el.isConnected) return false;
+  el.click();
+  return true;
+})
+"""
+
+
 READ_SHOWTIME_OPTIONS_JS = """
 (() => {
+  const pathOf = (el) => {
+    const parts = [];
+    for (let node = el; node && node.nodeType === 1 && node !== document.documentElement; node = node.parentElement) {
+      let index = 1;
+      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+        if (sib.tagName === node.tagName) index++;
+      }
+      parts.unshift(node.tagName.toLowerCase() + ":nth-of-type(" + index + ")");
+    }
+    return parts.length ? "html > " + parts.join(" > ") : "";
+  };
   const txt = (n) => String((n && (n.innerText || n.textContent || n.value)) || "").replace(/\\s+/g, " ").trim();
   const vis = (n) => {
     if (!n) return false;
@@ -163,6 +192,7 @@ READ_SHOWTIME_OPTIONS_JS = """
       label: t,
       x: r.left + r.width / 2,
       y: r.top + r.height / 2,
+      path: pathOf(n),
       top: r.top,
       left: r.left,
       selected: /active|selected|current/i.test(String(n.className || "")),
@@ -178,6 +208,17 @@ READ_SHOWTIME_OPTIONS_JS = """
 
 READ_CHECKBOXES_JS = """
 (() => {
+  const pathOf = (el) => {
+    const parts = [];
+    for (let node = el; node && node.nodeType === 1 && node !== document.documentElement; node = node.parentElement) {
+      let index = 1;
+      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+        if (sib.tagName === node.tagName) index++;
+      }
+      parts.unshift(node.tagName.toLowerCase() + ":nth-of-type(" + index + ")");
+    }
+    return parts.length ? "html > " + parts.join(" > ") : "";
+  };
   const vis = (n) => {
     if (!n) return false;
     const r = n.getBoundingClientRect();
@@ -188,26 +229,11 @@ READ_CHECKBOXES_JS = """
   };
   return Array.from(document.querySelectorAll("input[type='checkbox']")).filter(vis).map((n, i) => {
     const r = n.getBoundingClientRect();
-    return { index: i, checked: !!n.checked, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    return { index: i, checked: !!n.checked, x: r.left + r.width / 2, y: r.top + r.height / 2, path: pathOf(n) };
   });
 })()
 """
 
-
-# Bring the first unticked checkbox into the viewport (the rules page is long
-# and the box sits at the bottom; a click at off-screen coordinates misses).
-SCROLL_CHECKBOX_INTO_VIEW_JS = """
-(() => {
-  const boxes = Array.from(document.querySelectorAll("input[type='checkbox']"));
-  const node = boxes.find((n) => !n.checked && n.getBoundingClientRect().width > 0) || null;
-  if (!node) return false;
-  const r = node.getBoundingClientRect();
-  if (r.top < 0 || r.bottom > window.innerHeight || r.left < 0 || r.right > window.innerWidth) {
-    node.scrollIntoView({block: "center", inline: "center"});
-  }
-  return true;
-})()
-"""
 
 # Fallback when the real click missed: a single element click() ticks it and
 # fires the page's own click/change handlers. Never set .checked first; a
@@ -248,6 +274,17 @@ READ_TICKET_SELECTS_JS = """
 
 READ_BOOKING_OPTION_CARD_JS = """
 (() => {
+  const pathOf = (el) => {
+    const parts = [];
+    for (let node = el; node && node.nodeType === 1 && node !== document.documentElement; node = node.parentElement) {
+      let index = 1;
+      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+        if (sib.tagName === node.tagName) index++;
+      }
+      parts.unshift(node.tagName.toLowerCase() + ":nth-of-type(" + index + ")");
+    }
+    return parts.length ? "html > " + parts.join(" > ") : "";
+  };
   const txt = (n) => String((n && (n.innerText || n.textContent || n.value)) || "").replace(/\\s+/g, " ").trim();
   const vis = (n) => {
     if (!n) return false;
@@ -268,6 +305,7 @@ READ_BOOKING_OPTION_CARD_JS = """
     const item = {
       x: r.left + r.width / 2,
       y: r.top + r.height / 2,
+      path: pathOf(n),
       top: r.top,
       left: r.left,
       text: t
@@ -283,6 +321,17 @@ READ_BOOKING_OPTION_CARD_JS = """
 
 READ_PRIMARY_CONTINUE_BUTTON_JS = """
 (() => {
+  const pathOf = (el) => {
+    const parts = [];
+    for (let node = el; node && node.nodeType === 1 && node !== document.documentElement; node = node.parentElement) {
+      let index = 1;
+      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+        if (sib.tagName === node.tagName) index++;
+      }
+      parts.unshift(node.tagName.toLowerCase() + ":nth-of-type(" + index + ")");
+    }
+    return parts.length ? "html > " + parts.join(" > ") : "";
+  };
   const txt = (n) => String((n && (n.innerText || n.textContent || n.value)) || "").replace(/\\s+/g, " ").trim();
   const vis = (n) => {
     if (!n) return false;
@@ -318,18 +367,29 @@ READ_PRIMARY_CONTINUE_BUTTON_JS = """
   rank(fallback);
   const chosen = good.length ? good[good.length - 1] : (fallback.length ? fallback[fallback.length - 1] : null);
   if (!chosen || !chosen.node) return null;
-  chosen.node.scrollIntoView({ block: "center", inline: "center", behavior: "auto" });
   const rr = chosen.node.getBoundingClientRect();
   if (rr.width <= 0 || rr.height <= 0) return null;
   if (chosen.node.disabled || chosen.node.getAttribute("aria-disabled") === "true") return null;
   if (/disabled/.test(String(chosen.node.className || ""))) return null;
-  return { label: chosen.label, x: rr.left + rr.width / 2, y: rr.top + rr.height / 2, top: rr.top, left: rr.left };
+  return { label: chosen.label, x: rr.left + rr.width / 2, y: rr.top + rr.height / 2, top: rr.top, left: rr.left,
+           path: pathOf(chosen.node) };
 })()
 """
 
 
 READ_NO_SEAT_OK_BUTTON_JS = """
 (() => {
+  const pathOf = (el) => {
+    const parts = [];
+    for (let node = el; node && node.nodeType === 1 && node !== document.documentElement; node = node.parentElement) {
+      let index = 1;
+      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+        if (sib.tagName === node.tagName) index++;
+      }
+      parts.unshift(node.tagName.toLowerCase() + ":nth-of-type(" + index + ")");
+    }
+    return parts.length ? "html > " + parts.join(" > ") : "";
+  };
   const txt = (n) => String((n && (n.innerText || n.textContent || n.value)) || "").replace(/\\s+/g, " ").trim();
   const vis = (n) => {
     if (!n) return false;
@@ -355,7 +415,7 @@ READ_NO_SEAT_OK_BUTTON_JS = """
     const cx = r.left + r.width / 2;
     const cy = r.top + r.height / 2;
     const dist = Math.abs(cx - window.innerWidth / 2) + Math.abs(cy - window.innerHeight / 2);
-    const item = { x: cx, y: cy, z, dist };
+    const item = { x: cx, y: cy, z, dist, path: pathOf(n) };
     if (!best || item.z > best.z || (item.z === best.z && item.dist < best.dist)) {
       best = item;
     }
@@ -367,6 +427,17 @@ READ_NO_SEAT_OK_BUTTON_JS = """
 
 READ_SEAT_INVENTORY_JS = """
 (() => {
+  const pathOf = (el) => {
+    const parts = [];
+    for (let node = el; node && node.nodeType === 1 && node !== document.documentElement; node = node.parentElement) {
+      let index = 1;
+      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+        if (sib.tagName === node.tagName) index++;
+      }
+      parts.unshift(node.tagName.toLowerCase() + ":nth-of-type(" + index + ")");
+    }
+    return parts.length ? "html > " + parts.join(" > ") : "";
+  };
   const container = document.querySelector("#select-seats-container");
   const seats = container
     ? Array.from(container.querySelectorAll("td[data-type][data-name][data-col][data-status]"))
@@ -389,6 +460,7 @@ READ_SEAT_INVENTORY_JS = """
       col: String(n.dataset.col || ""),
       x: r.left + r.width / 2,
       y: r.top + r.height / 2,
+      path: pathOf(n),
     };
   });
   const soldCount = seats.filter((n) => String(n.dataset.type || "").toLowerCase() === "sold").length;
@@ -429,7 +501,6 @@ CLICK_PRIMARY_CONTINUE_JS = """
     if (!best || score > best.score) best = { node: n, score };
   }
   if (!best || !best.node) return false;
-  best.node.scrollIntoView({ block: "center", inline: "center", behavior: "auto" });
   best.node.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, cancelable: true, view: window }));
   best.node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
   best.node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, view: window }));
@@ -584,9 +655,22 @@ class VieShowTakeoverV3:
             await asyncio.sleep(0.03)
         return info
 
-    async def _move_and_click(self, x: float, y: float) -> None:
-        # VieShow already resolved a visible target. Avoid the shared helper's
-        # repeated mouse movements and random pauses; keep a real press/release.
+    async def _move_and_click(self, x: float, y: float, path: str = "") -> None:
+        """Click a target found by one of the READ_*_JS finders.
+
+        With a ``path`` the element itself is clicked (element.click()), so it
+        works wherever the element is on the page and whatever the window size.
+        Coordinates are only used when there is no path or the element is gone.
+        """
+        if path:
+            try:
+                clicked = await self.cdp.evaluate(f"({CLICK_ELEMENT_JS})({json.dumps(path)})")
+            except Exception:
+                # The click usually starts a navigation, which can tear down
+                # the context mid-call. Never fall back to a second click.
+                return
+            if clicked:
+                return
         await self.cdp.dispatch_mouse_event("mouseMoved", x, y, button="none", click_count=0)
         await self.cdp.dispatch_mouse_event("mousePressed", x, y, click_count=1)
         await asyncio.sleep(0.03)
@@ -612,6 +696,17 @@ class VieShowTakeoverV3:
                 if (!s) return false;
                 return s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity || "1") >= 0.05;
               };
+              const pathOf = (el) => {
+                const parts = [];
+                for (let node = el; node && node.nodeType === 1 && node !== document.documentElement; node = node.parentElement) {
+                  let index = 1;
+                  for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+                    if (sib.tagName === node.tagName) index++;
+                  }
+                  parts.unshift(node.tagName.toLowerCase() + ":nth-of-type(" + index + ")");
+                }
+                return parts.length ? "html > " + parts.join(" > ") : "";
+              };
               const out = [];
               for (const n of document.querySelectorAll("button,a,input[type='button'],input[type='submit'],[onclick],[role='button']")) {
                 if (!vis(n)) continue;
@@ -621,6 +716,7 @@ class VieShowTakeoverV3:
                   label: txt(n),
                   x: r.left + r.width / 2,
                   y: r.top + r.height / 2,
+                  path: pathOf(n),
                   top: r.top,
                   left: r.left,
                   disabled: !!(n.disabled || n.getAttribute("aria-disabled") === "true" || /disabled/.test(String(n.className || ""))),
@@ -660,7 +756,7 @@ class VieShowTakeoverV3:
         if not candidates:
             return False
         _, chosen = max(candidates, key=lambda item: item[0])
-        await self._move_and_click(float(chosen["x"]), float(chosen["y"]))
+        await self._move_and_click(float(chosen["x"]), float(chosen["y"]), str(chosen.get("path") or ""))
         return True
 
     async def _close_dialog_if_present(self) -> bool:
@@ -674,7 +770,7 @@ class VieShowTakeoverV3:
     async def _click_no_seat_ok_if_present(self) -> bool:
         payload = await self.cdp.evaluate(READ_NO_SEAT_OK_BUTTON_JS)
         if isinstance(payload, dict) and "x" in payload and "y" in payload:
-            await self._move_and_click(float(payload["x"]), float(payload["y"]))
+            await self._move_and_click(float(payload["x"]), float(payload["y"]), str(payload.get("path") or ""))
             self._report("Detected no-seat popup, clicked OK.")
             # The server already answered "no seats", so the next continue
             # click does not need to wait for a navigation that won't come.
@@ -736,7 +832,7 @@ class VieShowTakeoverV3:
         if target.get("unavailable"):
             self._report(f"場次 {target.get('text')} 目前只顯示售完／未開放提示，重新整理等待釋票。")
             return False
-        await self._move_and_click(float(target["x"]), float(target["y"]))
+        await self._move_and_click(float(target["x"]), float(target["y"]), str(target.get("path") or ""))
         self._report(f"Clicked showtime: {target.get('text') or '(unknown)'}")
         return True
 
@@ -752,7 +848,7 @@ class VieShowTakeoverV3:
 
         payload = await self.cdp.evaluate(READ_BOOKING_OPTION_CARD_JS)
         if isinstance(payload, dict) and "x" in payload and "y" in payload:
-            await self._move_and_click(float(payload["x"]), float(payload["y"]))
+            await self._move_and_click(float(payload["x"]), float(payload["y"]), str(payload.get("path") or ""))
             self._report("Selected booking payment option by card-text fallback.")
             return True
         return False
@@ -769,12 +865,9 @@ class VieShowTakeoverV3:
             return False
         if any(bool(item.get("checked")) for item in checkboxes):
             return True
-        await self.cdp.evaluate(SCROLL_CHECKBOX_INTO_VIEW_JS)
-        checkboxes = list(await self.cdp.evaluate(READ_CHECKBOXES_JS) or []) or checkboxes
-
         first = checkboxes[0]
         try:
-            await self._move_and_click(float(first["x"]), float(first["y"]))
+            await self._move_and_click(float(first["x"]), float(first["y"]), str(first.get("path") or ""))
             await asyncio.sleep(0.04)
         except Exception:
             pass
@@ -795,7 +888,7 @@ class VieShowTakeoverV3:
     async def _click_primary_continue(self) -> bool:
         payload = await self.cdp.evaluate(READ_PRIMARY_CONTINUE_BUTTON_JS)
         if isinstance(payload, dict) and "x" in payload and "y" in payload:
-            await self._move_and_click(float(payload["x"]), float(payload["y"]))
+            await self._move_and_click(float(payload["x"]), float(payload["y"]), str(payload.get("path") or ""))
             self._report("Clicked primary continue button.")
             return True
         try:
@@ -816,8 +909,12 @@ class VieShowTakeoverV3:
             return ""
         return token
 
-    async def _navigation_state(self, token: str) -> str:
-        """'new' (another document loaded), 'busy' (unloading/postback) or 'idle'."""
+    async def _navigation_state(self, token: str, since: float | None = None) -> str:
+        """'new' (another document loaded), 'busy' (unloading/postback/request) or 'idle'.
+
+        ``since`` is when our click happened; network requests started after
+        it count as busy. Without it, only the page's own signals are used.
+        """
         try:
             probe = await self.cdp.evaluate(READ_NAV_PROBE_JS)
         except Exception:
@@ -826,9 +923,11 @@ class VieShowTakeoverV3:
             return "busy"
         if token and str(probe.get("token") or "") != token:
             return "new"
+        if not token and self._current_url and str(probe.get("href") or "") not in {"", self._current_url}:
+            return "new"
         if probe.get("nav") or probe.get("busy") or str(probe.get("ready")) == "loading":
             return "busy"
-        if self._requests_in_flight_since(self._continue_last_click):
+        if since is not None and self._requests_in_flight_since(since):
             return "busy"
         return "idle"
 
@@ -850,13 +949,40 @@ class VieShowTakeoverV3:
                 self._inflight.pop(request_id, None)
         return any(started >= since - 0.05 for started in self._inflight.values())
 
-    async def _wait_navigation_start(self, token: str, timeout: float) -> bool:
-        """Return as soon as the page starts leaving (or already left); False on timeout."""
-        deadline = asyncio.get_running_loop().time() + timeout
-        while not self._stop_requested and asyncio.get_running_loop().time() < deadline:
-            if await self._navigation_state(token) != "idle":
+    async def _wait_navigation(self, token: str, start_timeout: float, since: float | None = None,
+                               finish_timeout: float = NAVIGATION_FINISH_TIMEOUT_SECONDS) -> bool:
+        """Wait for a click to lead to a new page. True once the new document is there.
+
+        Phase 1: up to ``start_timeout`` for the page to start leaving (else
+        the click did nothing and may be retried). Phase 2: once it started,
+        wait for the new document. The old page stays on screen (readyState
+        "complete") until the response arrives, so moving on early would see
+        the old page, click again, and abort the navigation in flight; that
+        loop never reaches the next page.
+        """
+        if not token:
+            # The probe could not be armed (page not scriptable right now):
+            # fall back to the plain wait used before the probe existed.
+            await asyncio.sleep(start_timeout)
+            return True
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + start_timeout
+        while True:
+            if self._stop_requested:
+                return False
+            state = await self._navigation_state(token, since)
+            if state == "new":
                 return True
+            if state == "busy":
+                break
+            if loop.time() >= deadline:
+                return False
             await asyncio.sleep(0.05)
+        deadline = loop.time() + finish_timeout
+        while not self._stop_requested and loop.time() < deadline:
+            await asyncio.sleep(0.05)
+            if await self._navigation_state(token, since) == "new":
+                return True
         return False
 
     async def _continue_pending(self, url: str, info: dict[str, Any] | None = None) -> bool:
@@ -882,7 +1008,7 @@ class VieShowTakeoverV3:
             return False
         if bool((info or {}).get("hasBusyOverlay")):
             return True
-        nav = await self._navigation_state(self._continue_token)
+        nav = await self._navigation_state(self._continue_token, self._continue_last_click)
         if nav == "new":
             return False
         if nav == "busy":
@@ -967,7 +1093,7 @@ class VieShowTakeoverV3:
 
         picked = min(groups, key=score)
         for seat in picked:
-            await self._move_and_click(float(seat["x"]), float(seat["y"]))
+            await self._move_and_click(float(seat["x"]), float(seat["y"]), str(seat.get("path") or ""))
             await asyncio.sleep(0.03)
         self._report(f"Selected available VieShow seats: {', '.join(str(seat.get('id') or '') for seat in picked)}")
         return True
@@ -1131,6 +1257,7 @@ class VieShowTakeoverV3:
                     await asyncio.sleep(self.timing.showtime_retry)
                     continue
                 token = await self._arm_navigation_probe()
+                clicked_at = asyncio.get_running_loop().time()
                 if not await self._click_showtime():
                     if self._showtime_url and "movie=" not in url.lower():
                         # Landed on a bare ticket.aspx (e.g. after an error
@@ -1148,7 +1275,8 @@ class VieShowTakeoverV3:
                 await asyncio.sleep(0.02)
                 await self._close_dialog_if_present()
                 # Move on the moment the page starts leaving instead of a fixed wait.
-                await self._wait_navigation_start(token, self.timing.after_showtime_click)
+                if not await self._wait_navigation(token, self.timing.after_showtime_click, since=clicked_at):
+                    self._report("點了場次但頁面沒有換頁，重新點一次。")
                 continue
 
             if state == "booking_option":
