@@ -240,6 +240,7 @@
     select.replaceChildren(new Option(cases.length ? "選擇已存案件…" : "尚無已存案件", ""));
     for (const item of cases) select.append(new Option(String(item.name || item.id), String(item.id)));
     if (selectId) select.value = selectId;
+    renderCaseDetail();
     render();
   }
   async function loadCases() {
@@ -265,7 +266,15 @@
     renderCases(data.case.id);
     toast(`已存成案件：${data.case.name}`);
   }
-  function applyCase() {
+  function renderCaseDetail() {
+    const item = cases.find((entry) => entry.id === $("saved_case").value);
+    if (!item) { $("case-detail").textContent = ""; return; }
+    const place = [item.cinema_name, item.movie_title].filter(Boolean).join(" · ");
+    $("case-detail").textContent = item.page_url
+      ? `套用後 Chrome 會前往：${place || "這個案件的場次頁"}`
+      : "這個案件是舊的，沒有存場次頁網址，套用只會改設定。請在 Chrome 打開場次頁後重新存一次。";
+  }
+  async function applyCase() {
     const item = cases.find((entry) => entry.id === $("saved_case").value);
     if (!item) throw new Error("請先選一個已存案件。");
     const values = {...(item.settings || {})};
@@ -273,6 +282,20 @@
     applySettings(values);
     setRememberedShowtime(String(item.selected_showtime_value || values.selected_showtime_value || ""), "案件");
     scheduleSave();
+    if (!item.page_url) {
+      toast("這個案件沒有存場次頁網址，只套用了設定。", true);
+      return item;
+    }
+    // 帶 Chrome 回到案件的場次頁，再抓一次場次並選好案件的場次。
+    if (!chromeOpen()) await launchChrome();
+    await api("/api/navigate", "POST", {url: item.page_url});
+    $("showtime-hint").textContent = "已前往案件的場次頁，正在抓場次…";
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await fetchShowtimes();
+    const wanted = String(item.selected_showtime_value || "");
+    if (wanted && selectedShowtime().value !== wanted) {
+      throw new Error(`這一頁找不到案件的場次 ${wanted}，請手動選擇場次。`);
+    }
     return item;
   }
 
@@ -659,7 +682,7 @@
     const hasCase = Boolean($("saved_case").value);
     $("saved_case").disabled = locked;
     $("btn-case-apply").disabled = locked || !hasCase;
-    $("btn-case-apply-start").disabled = locked || !hasCase || !open;
+    $("btn-case-apply-start").disabled = locked || !hasCase;
     $("btn-case-delete").disabled = busy || !hasCase;
     $("btn-case-save").disabled = busy || !settingsReady;
     $("btn-new-job").disabled = busy;
@@ -757,7 +780,7 @@
       $(key).addEventListener("change", () => { setRememberedShowtime(""); $("showtime-hint").textContent = "Chrome 設定改了，請重新抓場次。"; });
     }
     $("showtime").addEventListener("change", scheduleSave);
-    $("saved_case").addEventListener("change", render);
+    $("saved_case").addEventListener("change", () => { renderCaseDetail(); render(); });
 
     $("btn-primary").addEventListener("click", () => act(async () => {
       if (isRunning()) await stop();
@@ -770,8 +793,8 @@
     $("btn-jump").addEventListener("click", () => jumpTo());
     $("btn-fetch-showtimes").addEventListener("click", () => act(fetchShowtimes));
     $("btn-case-save").addEventListener("click", () => act(saveCase));
-    $("btn-case-apply").addEventListener("click", () => act(async () => { const item = applyCase(); toast(`已套用：${item.name}`); }));
-    $("btn-case-apply-start").addEventListener("click", () => act(async () => { applyCase(); await start(); }));
+    $("btn-case-apply").addEventListener("click", () => act(async () => { const item = await applyCase(); toast(`已套用：${item.name}`); }));
+    $("btn-case-apply-start").addEventListener("click", () => act(async () => { await applyCase(); await start(); }));
     $("btn-case-delete").addEventListener("click", () => act(async () => {
       const item = cases.find((entry) => entry.id === $("saved_case").value);
       if (!item || !(await ask(item.name, {title: "刪除這個已存案件？", ok: "刪除", danger: true}))) return;

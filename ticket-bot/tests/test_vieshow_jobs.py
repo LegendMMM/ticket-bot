@@ -247,3 +247,48 @@ def test_navigate_only_goes_to_vieshow(monkeypatch):
     assert ok and seen == [browser_module.VIESHOW_TICKET_HOME]
     ok, message = browser_module._navigate_handoff_browser(9222, browser_module.VIESHOW_TICKET_HOME, port_open=lambda port: False)
     assert not ok and "沒有開啟" in message
+
+
+SHOWTIME_PAGE = "https://www.vscinemas.com.tw/vsTicketing/ticketing/ticket.aspx?cinema=6|KS&movie=HO00018209"
+
+
+def test_saving_a_case_remembers_the_movie_page(app, monkeypatch):
+    monkeypatch.setattr(app_module.browser, "_current_booking_page", lambda port, page_filter, *, port_open=None: {
+        "url": SHOWTIME_PAGE, "movie_title": "(搶先特別場 國)戴帽子的貓", "cinema_name": "高雄大遠百威秀影城"})
+    case = app.test_client().post("/api/cases", json={
+        "name": "15:30 · 1 張全票 · 立即接手", "settings": {"ticket_count": "1"},
+        "selected_showtime_value": "15:30"}).get_json()["case"]
+    assert case["page_url"] == SHOWTIME_PAGE
+    assert case["cinema_name"] == "高雄大遠百威秀影城"
+    assert case["name"] == "(搶先特別場 國)戴帽子的貓 · 15:30 · 1 張全票 · 立即接手"
+
+
+def test_case_falls_back_to_the_last_showtime_page_when_chrome_is_closed(app, monkeypatch):
+    monkeypatch.setattr(app_module.browser, "_current_booking_page", lambda *a, **k: {})
+    app.extensions["vieshow"].state["showtime_url"] = SHOWTIME_PAGE
+    case = app.test_client().post("/api/cases", json={"name": "x", "settings": {}}).get_json()["case"]
+    assert case["page_url"] == SHOWTIME_PAGE and case["movie_title"] == ""
+
+
+def test_case_never_stores_a_non_vieshow_page(app, monkeypatch):
+    monkeypatch.setattr(app_module.browser, "_current_booking_page", lambda *a, **k: {"url": "https://evil.example/x"})
+    case = app.test_client().post("/api/cases", json={"name": "x", "settings": {},
+                                                      "page_url": "https://evil.example/ticket.aspx?movie=1"}).get_json()["case"]
+    assert case["page_url"] == ""
+
+
+def test_navigate_sends_chrome_to_a_case_page(app, monkeypatch):
+    calls = []
+
+    def fake_navigate(port, url, page_filter, *, port_open=None):
+        calls.append((port, url))
+        return True, url
+
+    monkeypatch.setattr(app_module.browser, "_navigate_handoff_browser", fake_navigate)
+    client = app.test_client()
+    assert client.post("/api/navigate", json={"url": SHOWTIME_PAGE}).get_json()["url"] == SHOWTIME_PAGE
+    assert calls == [(9222, SHOWTIME_PAGE)]
+    assert client.post("/api/navigate", json={"url": "https://evil.example/"}).status_code == 400
+    app.extensions["vieshow"].state["running"] = True
+    assert client.post("/api/navigate", json={"url": SHOWTIME_PAGE}).status_code == 409
+    assert len(calls) == 1

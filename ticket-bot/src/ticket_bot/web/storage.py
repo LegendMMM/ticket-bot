@@ -96,9 +96,14 @@ class CaseStore:
             key: str(data.get(key, "") or "").strip()[:200]
             for key in ("selected_showtime_option_id", "selected_showtime_value", "showtime_text")
         }
-        name = str(data.get("name", "") or "").strip()[:80] or showtime["showtime_text"] or "未命名案件"
+        name = str(data.get("name", "") or "").strip()[:120] or showtime["showtime_text"] or "未命名案件"
+        page_url = str(data.get("page_url", "") or "").strip()
+        if not (page_url.startswith("https://www.vscinemas.com.tw/vsTicketing/ticketing/ticket.aspx?")
+                and "movie=" in page_url and len(page_url) <= 500):
+            page_url = ""  # only ever send Chrome back to a VieShow showtime page
+        place = {key: str(data.get(key, "") or "").strip()[:120] for key in ("movie_title", "cinema_name")}
         case = {"id": uuid.uuid4().hex[:12], "name": name, "created_at": int(time.time()),
-                "settings": values, **showtime}
+                "settings": values, **showtime, "page_url": page_url, **place}
         with self.lock:
             cases = [case, *self.list()][:MAX_CASES]
             self._write(cases)

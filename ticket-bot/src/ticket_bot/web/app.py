@@ -183,7 +183,23 @@ def create_app(config_path: str = "config.yaml", *, controller_factory=RunContro
     def saved_cases():
         try:
             if request.method == "POST":
-                return jsonify(case=cases.save(payload())), 201
+                data = payload()
+                if not browser.is_showtime_page_url(data.get("page_url")):
+                    # Remember which movie page this case belongs to, so applying
+                    # it can send Chrome straight back there.
+                    page_filter = str(settings.read().get("attach_page_url_substring") or "vscinemas.com.tw").strip()
+                    info = browser._current_booking_page(registry.browser_port(current_job), page_filter,
+                                                         port_open=_is_local_port_open)
+                    url = info.get("url") if browser.is_showtime_page_url(info.get("url")) else ""
+                    if not url and browser.is_showtime_page_url(controller.snapshot().get("showtime_url")):
+                        url = controller.snapshot()["showtime_url"]
+                    data = {**data, "page_url": url,
+                            "movie_title": info.get("movie_title", "") if url == info.get("url") else "",
+                            "cinema_name": info.get("cinema_name", "") if url == info.get("url") else ""}
+                    title = str(data.get("movie_title") or "")
+                    if title and title not in str(data.get("name") or ""):
+                        data["name"] = f"{title} · {data.get('name') or ''}".strip(" ·")
+                return jsonify(case=cases.save(data)), 201
             return jsonify(cases=cases.list())
         except OSError:
             return jsonify(error="無法讀寫已存案件"), 500
@@ -298,6 +314,20 @@ def create_app(config_path: str = "config.yaml", *, controller_factory=RunContro
         except Exception:
             return jsonify(error="無法啟動任務，請查看日誌"), 500
         return jsonify(status="started", mode=spec.mode, run_id=run_id)
+
+    @app.post("/api/navigate")
+    def navigate_browser():
+        url = str(payload().get("url") or "").strip()
+        if not browser.is_showtime_page_url(url):
+            raise ValueError("只能前往威秀的電影場次頁")
+        if controller.snapshot()["running"]:
+            return jsonify(error="任務執行中，請先停止再切換場次頁"), 409
+        port = registry.browser_port(current_job)
+        page_filter = str(settings.read().get("attach_page_url_substring") or "vscinemas.com.tw").strip()
+        ok, detail = browser._navigate_handoff_browser(port, url, page_filter, port_open=_is_local_port_open)
+        if not ok:
+            return jsonify(error=detail), 409
+        return jsonify(status="navigated", url=detail)
 
     @app.post("/api/reset")
     def reset_run():

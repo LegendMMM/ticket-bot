@@ -145,6 +145,63 @@ def _fetch_takeover_showtimes(*, debug_port: int, page_url_substring: str) -> li
 VIESHOW_TICKET_HOME = "https://www.vscinemas.com.tw/vsTicketing/ticketing/ticket.aspx"
 
 
+def is_showtime_page_url(url: object) -> bool:
+    """A VieShow ticket.aspx page for one movie (the page a case returns to)."""
+    text = str(url or "")
+    return text.startswith(VIESHOW_TICKET_HOME + "?") and "movie=" in text and len(text) <= 500
+
+
+READ_BOOKING_PAGE_JS = """
+(() => {
+  const params = new URLSearchParams(location.search);
+  const movie = params.get("movie") || "";
+  const cinema = params.get("cinema") || "";
+  const txt = (n) => String((n && (n.innerText || n.textContent)) || "").replace(/\\s+/g, " ").trim();
+  const linkText = (test) => {
+    for (const a of document.querySelectorAll("a[href]")) {
+      const href = a.getAttribute("href") || "";
+      if (test(href) && txt(a)) return txt(a);
+    }
+    return "";
+  };
+  // The cinema is picked from a <select> (option value "6|KS"); movies are links.
+  const cinemaOption = cinema ? Array.from(document.querySelectorAll("option")).find((o) => o.value === cinema) : null;
+  return {
+    url: location.href,
+    movieTitle: movie ? linkText((h) => h.includes("movie=" + movie)) : "",
+    cinemaName: cinemaOption ? txt(cinemaOption)
+      : (cinema ? linkText((h) => h.includes("cinema=" + cinema) && !h.includes("movie=")) : ""),
+  };
+})()
+"""
+
+
+async def _read_booking_page(debug_port: int, page_url_substring: str) -> dict:
+    from ticket_bot.browser.cdp_takeover import CDPTakeoverEngine
+
+    cdp = CDPTakeoverEngine(command_timeout=5.0)
+    await cdp.connect(cdp_url=f"http://127.0.0.1:{debug_port}", page_url_substring=page_url_substring)
+    try:
+        info = await cdp.evaluate(READ_BOOKING_PAGE_JS)
+    finally:
+        await cdp.close()
+    return info if isinstance(info, dict) else {}
+
+
+def _current_booking_page(debug_port: int, page_url_substring: str = "vscinemas.com.tw", *, port_open=None) -> dict:
+    """URL, movie and cinema of the task's open VieShow tab ({} if unavailable)."""
+    port_open = port_open or _is_local_port_open
+    if not port_open(debug_port):
+        return {}
+    try:
+        info = asyncio.run(_read_booking_page(debug_port, page_url_substring))
+    except Exception as exc:
+        logger.warning("Failed to read the handoff page on %s: %s", debug_port, exc)
+        return {}
+    return {"url": str(info.get("url") or ""), "movie_title": str(info.get("movieTitle") or "")[:120],
+            "cinema_name": str(info.get("cinemaName") or "")[:120]}
+
+
 async def _navigate_target(debug_port: int, page_url_substring: str, url: str) -> None:
     from ticket_bot.browser.cdp_takeover import CDPTakeoverEngine
 
