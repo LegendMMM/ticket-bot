@@ -280,3 +280,36 @@ def test_flapping_page_states_still_fold(notifications):
     logs = controller.snapshot()["logs"]
     assert len(logs) == 2 and all(line.endswith("（重複 ×20）") for line in logs)
     assert controller.snapshot()["phase"] == "seat_selection"
+
+
+def test_reset_clears_a_finished_run_but_keeps_the_showtime_page(notifications):
+    controller = RunController(notifications, thread_factory=DeferredThread)
+    controller.add_log("State: order_confirm")
+    controller.state.update(status="success", phase="success", run_id="abc", blocked_reason="x",
+                            showtime_url="https://www.vscinemas.com.tw/vsTicketing/ticketing/ticket.aspx?movie=1")
+    controller.reset()
+    snap = controller.snapshot()
+    assert (snap["status"], snap["phase"], snap["run_id"], snap["blocked_reason"], snap["logs"]) == ("idle", "idle", "", "", [])
+    assert snap["showtime_url"].endswith("movie=1")
+    controller.state["running"] = True
+    with pytest.raises(RunConflict):
+        controller.reset()
+
+
+def test_worker_remembers_the_movie_showtime_page(notifications):
+    class Bot:
+        _showtime_url = "https://www.vscinemas.com.tw/vsTicketing/ticketing/ticket.aspx?cinema=12|QS&movie=HO1"
+
+        def set_status_callback(self, callback):
+            pass
+
+        async def run(self):
+            return False
+
+        async def close(self):
+            pass
+
+    controller = RunController(notifications, bot_factory=lambda spec: Bot(), thread_factory=DeferredThread)
+    controller.start(spec())
+    controller._worker(spec())
+    assert controller.snapshot()["showtime_url"].endswith("movie=HO1")

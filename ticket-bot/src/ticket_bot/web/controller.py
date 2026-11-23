@@ -44,7 +44,7 @@ class RunController:
             "run_id": "", "logs": deque(maxlen=300), "revision": 0,
             "started_at": None, "finished_at": None,
             "discord_notification_sent": False, "notification_status": "idle",
-            "blocked_reason": "",
+            "blocked_reason": "", "showtime_url": "",
         }
 
     def add_log(self, message: str) -> None:
@@ -121,6 +121,18 @@ class RunController:
                 self.secrets = ()
                 raise
             return run_id
+
+    def reset(self) -> None:
+        """Clear a finished run so the task can be used for the next showtime."""
+        with self.lock:
+            if self.state["running"]:
+                raise RunConflict("Bot is already running")
+            self.state.update(mode="", status="idle", phase="idle", run_id="", started_at=None,
+                              finished_at=None, discord_notification_sent=False,
+                              notification_status="idle", blocked_reason="")
+            self.state["logs"].clear()
+            self._log_tail = []
+            self.state["revision"] += 1
 
     def stop(self) -> bool:
         with self.lock:
@@ -225,6 +237,10 @@ class RunController:
                 if self.stop_event.is_set():
                     self.state["status"] = "stopped"
                 self.state.update(running=False, phase=self.state["status"], finished_at=time.time())
+                # Remember the movie's showtime page so a reset can return there.
+                showtime_url = getattr(self.bot, "_showtime_url", "") if self.bot is not None else ""
+                if isinstance(showtime_url, str) and showtime_url:
+                    self.state["showtime_url"] = showtime_url
                 self.state["revision"] += 1
                 self.bot = self.loop = self.task = None
                 self.secrets = ()

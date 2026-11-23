@@ -422,7 +422,7 @@ class VieShowTakeoverV3:
         self._stop_requested = False
         self._last_mouse = (140.0, 120.0)
         self._last_state = ""
-        self._last_wait_second: int | None = None
+        self._last_wait_second: tuple[int, int] | None = None
         self._sale_time_dt = _parse_sale_time(event.sale_time)
         self._next_presale_refresh = 0.0
         self._sale_open_refreshed = False
@@ -628,10 +628,15 @@ class VieShowTakeoverV3:
             await self.cdp._send("Page.reload", {"ignoreCache": True})  # noqa: SLF001
             self._next_presale_refresh = now + PRESALE_REFRESH_INTERVAL_SECONDS
             self._report("等待開賣：已重整場次頁。")
-        bucket = int(seconds_left)
+        # The console shows a live countdown, so the log only needs markers:
+        # every 5 min when far away, then 1 min, 10 s, and each final second.
+        left = int(seconds_left)
+        step = 300 if left > 600 else 60 if left > 60 else 10 if left > 10 else 1
+        bucket = (step, left // step)
         if self._last_wait_second != bucket:
             self._last_wait_second = bucket
-            self._report(f"Waiting for sale window: {bucket}s")
+            hours, rest = divmod(left, 3600)
+            self._report(f"等待開賣：還有 {hours:02d}:{rest // 60:02d}:{rest % 60:02d}")
         seconds_left = (self._sale_time_dt - datetime.now()).total_seconds()
         await asyncio.sleep(min(0.5, max(0.0, seconds_left)))
         return False

@@ -282,6 +282,26 @@
     toast("已要求停止");
     await pollStatus();
   }
+  async function resetRun() {
+    if (snap?.status === "success" && !confirm(
+      "座位還保留在 Chrome 的付款頁。\n重置會讓 Chrome 回到場次頁，沒付款的座位會被放掉。\n\n已經付完款、或不要這張了才按「確定」。",
+    )) return;
+    const job = jobId;
+    const result = await api("/api/reset", "POST", {return_to_showtimes: true}, job);
+    if (alertFor?.id === job) clearAlert();
+    acknowledged.delete(job);
+    seenStatus.set(job, "idle");
+    lastLogsKey = "";
+    toast(result.message || "已重置");
+    await Promise.all([pollStatus(), pollJobs()]);
+    if (result.navigated && job === jobId) {
+      // 等場次頁載入後自動抓一次場次，直接選下一場。
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      if (job === jobId && !isRunning()) {
+        try { await fetchShowtimes(); } catch (error) { $("showtime-hint").textContent = `自動抓場次失敗：${error.message}，請手動按「抓場次」。`; }
+      }
+    }
+  }
   async function launchChrome() {
     const port = $("attach_debug_port").value;
     const result = await api("/api/launch-handoff-browser", "POST", {attach_debug_port: port});
@@ -574,6 +594,8 @@
       primary.disabled = busy || !connected || !settingsReady;
     }
     $("btn-jump").disabled = !open || !connected;
+    $("btn-reset").hidden = running || !["success", "error", "stopped"].includes(status);
+    $("btn-reset").disabled = busy || !connected;
 
     // Chrome 提示
     $("chrome-callout").classList.toggle("ready", open);
@@ -695,6 +717,7 @@
       else await start();
     }));
     $("btn-launch").addEventListener("click", () => act(launchChrome));
+    $("btn-reset").addEventListener("click", () => act(resetRun));
     $("btn-jump").addEventListener("click", () => jumpTo());
     $("btn-fetch-showtimes").addEventListener("click", () => act(fetchShowtimes));
     $("btn-case-save").addEventListener("click", () => act(saveCase));

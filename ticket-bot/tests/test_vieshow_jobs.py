@@ -209,3 +209,41 @@ def test_job_summary_describes_what_the_task_buys(app):
     assert default["summary"] == {"showtime": "15:50", "ticket_count": "4", "ticket_type": "full", "sale_at": "2026-12-01 12:00"}
     client.put("/api/settings", json={"settings": {"sale_time_enabled": False}})
     assert client.get("/api/jobs").get_json()["jobs"][0]["summary"]["sale_at"] == ""
+
+
+def test_reset_returns_chrome_to_the_showtime_page(app, monkeypatch):
+    client = app.test_client()
+    controller = app.extensions["vieshow"]
+    controller.state.update(status="success", phase="success",
+                            showtime_url="https://www.vscinemas.com.tw/vsTicketing/ticketing/ticket.aspx?cinema=12|QS&movie=HO1")
+    calls = []
+
+    def fake_navigate(port, url, page_filter, *, port_open=None):
+        calls.append((port, url))
+        return True, url
+
+    monkeypatch.setattr(app_module.browser, "_navigate_handoff_browser", fake_navigate)
+    data = client.post("/api/reset", json={"return_to_showtimes": True}).get_json()
+    assert data["navigated"].endswith("movie=HO1") and calls == [(9222, data["navigated"])]
+    assert client.get("/api/status").get_json()["status"] == "idle"
+
+
+def test_reset_refuses_a_running_task(app):
+    app.extensions["vieshow"].state["running"] = True
+    response = app.test_client().post("/api/reset", json={})
+    assert response.status_code == 409
+
+
+def test_navigate_only_goes_to_vieshow(monkeypatch):
+    from ticket_bot.web import browser as browser_module
+
+    seen = []
+
+    async def fake_target(port, page_filter, url):
+        seen.append(url)
+
+    monkeypatch.setattr(browser_module, "_navigate_target", fake_target)
+    ok, url = browser_module._navigate_handoff_browser(9222, "https://evil.example/x", port_open=lambda port: True)
+    assert ok and seen == [browser_module.VIESHOW_TICKET_HOME]
+    ok, message = browser_module._navigate_handoff_browser(9222, browser_module.VIESHOW_TICKET_HOME, port_open=lambda port: False)
+    assert not ok and "沒有開啟" in message

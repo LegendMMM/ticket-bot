@@ -298,6 +298,25 @@ def create_app(config_path: str = "config.yaml", *, controller_factory=RunContro
             return jsonify(error="無法啟動任務，請查看日誌"), 500
         return jsonify(status="started", mode=spec.mode, run_id=run_id)
 
+    @app.post("/api/reset")
+    def reset_run():
+        data = payload()
+        try:
+            controller.reset()
+        except RunConflict:
+            return jsonify(error="任務執行中，請先停止再重置"), 409
+        message, navigated = "已重置任務", ""
+        if _parse_bool(data.get("return_to_showtimes"), True):
+            port = registry.browser_port(current_job)
+            url = str(controller.snapshot().get("showtime_url") or browser.VIESHOW_TICKET_HOME)
+            page_filter = str(settings.read().get("attach_page_url_substring") or "vscinemas.com.tw").strip()
+            ok, detail = browser._navigate_handoff_browser(port, url, page_filter, port_open=_is_local_port_open)
+            if ok:
+                message, navigated = "已重置，Chrome 回到場次頁了", detail
+            else:
+                message = f"已重置，但{detail}"
+        return jsonify(status="reset", message=message, navigated=navigated)
+
     @app.post("/api/stop")
     def stop():
         if not controller.stop():

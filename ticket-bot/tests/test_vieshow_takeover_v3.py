@@ -1127,3 +1127,44 @@ async def test_site_error_backs_off_then_returns_to_showtime_page(monkeypatch):
     assert ("Page.navigate", {"url": showtime}) in sent
     assert sum(s for s in slept if s == 0.5) >= flow_module.SITE_ERROR_BACKOFF_SECONDS[0]
     assert bot._site_error_count == 0  # reset once we left the error page
+
+
+@pytest.mark.asyncio
+async def test_sale_countdown_logs_sparsely_when_far_away(monkeypatch):
+    bot = _make_bot()
+    sale = datetime(2026, 11, 25, 12, 0, 0)
+    bot._sale_time_dt = sale  # noqa: SLF001
+    clock = [sale - timedelta(hours=2)]
+    reports: list[str] = []
+
+    class FakeDatetime:
+        @staticmethod
+        def now():
+            return clock[0]
+
+    async def fake_send(method, params):
+        return {}
+
+    async def fake_sleep(value: float):
+        return None
+
+    monkeypatch.setattr(flow_module, "datetime", FakeDatetime)
+    monkeypatch.setattr(flow_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(bot.cdp, "_send", fake_send)
+    bot.set_status_callback(reports.append)
+
+    # An hour of one-second polls far from the sale: one marker per 5 minutes.
+    for _ in range(3600):
+        await bot._wait_for_sale_window()
+        clock[0] += timedelta(seconds=1)
+    countdown = [r for r in reports if r.startswith("等待開賣：還有")]
+    assert 11 <= len(countdown) <= 13
+    assert countdown[0] == "等待開賣：還有 02:00:00"
+
+    # The final ten seconds are logged every second.
+    reports.clear()
+    clock[0] = sale - timedelta(seconds=10)
+    for _ in range(10):
+        await bot._wait_for_sale_window()
+        clock[0] += timedelta(seconds=1)
+    assert len([r for r in reports if r.startswith("等待開賣：還有")]) == 10

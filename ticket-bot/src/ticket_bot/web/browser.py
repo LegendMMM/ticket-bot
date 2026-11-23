@@ -142,6 +142,36 @@ def _fetch_takeover_showtimes(*, debug_port: int, page_url_substring: str) -> li
     return asyncio.run(read_showtime_options(cdp_url=cdp_url, page_url_substring=page_url_substring))
 
 
+VIESHOW_TICKET_HOME = "https://www.vscinemas.com.tw/vsTicketing/ticketing/ticket.aspx"
+
+
+async def _navigate_target(debug_port: int, page_url_substring: str, url: str) -> None:
+    from ticket_bot.browser.cdp_takeover import CDPTakeoverEngine
+
+    cdp = CDPTakeoverEngine(command_timeout=5.0)
+    await cdp.connect(cdp_url=f"http://127.0.0.1:{debug_port}", page_url_substring=page_url_substring)
+    try:
+        await cdp._send("Page.navigate", {"url": url})  # noqa: SLF001
+    finally:
+        await cdp.close()
+
+
+def _navigate_handoff_browser(debug_port: int, url: str, page_url_substring: str = "vscinemas.com.tw",
+                              *, port_open=None) -> tuple[bool, str]:
+    """Send the task's booking tab to a VieShow page (never anywhere else)."""
+    port_open = port_open or _is_local_port_open
+    if not str(url).startswith("https://www.vscinemas.com.tw/"):
+        url = VIESHOW_TICKET_HOME
+    if not port_open(debug_port):
+        return False, f"Chrome {debug_port} 沒有開啟"
+    try:
+        asyncio.run(_navigate_target(debug_port, page_url_substring, url))
+    except Exception as exc:
+        logger.warning("Failed to navigate handoff browser on %s: %s", debug_port, exc)
+        return False, f"Chrome {debug_port} 沒辦法回到場次頁：{exc}"
+    return True, url
+
+
 async def _focus_target(debug_port: int, page_url_substring: str) -> dict:
     """Bring the task's Chrome window and booking tab to the foreground."""
     from ticket_bot.browser.cdp_takeover import CDPTakeoverEngine
