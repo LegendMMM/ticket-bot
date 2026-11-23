@@ -34,7 +34,8 @@ def test_launch_handoff_browser_waits_for_port(monkeypatch):
         return state["calls"] >= 3
 
     class FakePopen:
-        def __init__(self, command, stdout=None, stderr=None):
+        def __init__(self, command, stdout=None, stderr=None, **kwargs):
+            launched["kwargs"] = kwargs
             launched["command"] = command
 
     monkeypatch.setattr(web_app, "_detect_chrome_executable", fake_detect)
@@ -332,6 +333,19 @@ def test_persist_discord_webhook_replaces_existing_value(tmp_path):
     )
 
 
+def test_create_app_loads_persisted_discord_webhook(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("{}\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        "DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/persisted\n",
+        encoding="utf-8",
+    )
+
+    app = web_app.create_app(str(config_path))
+
+    assert app.test_client().get("/api/status").get_json()["discord_configured"] is True
+
+
 def test_api_launch_handoff_browser_ready(monkeypatch):
     monkeypatch.setattr(web_app, "_is_local_port_open", lambda port: True)
 
@@ -343,3 +357,41 @@ def test_api_launch_handoff_browser_ready(monkeypatch):
     assert response.status_code == 200
     payload = response.get_json()
     assert payload["status"] == "ready"
+
+
+def test_saved_cases_roundtrip_excludes_debug_port(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("{}\n", encoding="utf-8")
+    client = web_app.create_app(str(config_path)).test_client()
+
+    assert client.get("/api/cases").get_json() == {"cases": []}
+    response = client.post("/api/cases", json={
+        "name": "15:50 · 4 張全票",
+        "settings": {"ticket_count": "4", "ticket_type": "full", "sale_time_enabled": True,
+                     "sale_time_date": "2026-11-17", "sale_time_time": "12:00",
+                     "attach_debug_port": "9300", "ishow_password": "PRIVATE_SENTINEL"},
+        "selected_showtime_option_id": "0",
+        "selected_showtime_value": "15:50",
+        "showtime_text": "15:50",
+    })
+    assert response.status_code == 201
+    case = response.get_json()["case"]
+    assert case["name"] == "15:50 · 4 張全票"
+    assert case["selected_showtime_option_id"] == "0"
+    assert "attach_debug_port" not in case["settings"]
+    assert "ishow_password" not in case["settings"]
+    assert "PRIVATE_SENTINEL" not in (tmp_path / "vieshow.cases.local.json").read_text(encoding="utf-8")
+
+    listed = client.get("/api/cases?job=default").get_json()["cases"]
+    assert [item["id"] for item in listed] == [case["id"]]
+    assert client.delete(f"/api/cases/{case['id']}").status_code == 200
+    assert client.get("/api/cases").get_json() == {"cases": []}
+    assert client.delete(f"/api/cases/{case['id']}").status_code == 404
+
+
+def test_saved_case_rejects_nested_values(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("{}\n", encoding="utf-8")
+    client = web_app.create_app(str(config_path)).test_client()
+    response = client.post("/api/cases", json={"settings": {"ticket_count": {"bad": 1}}})
+    assert response.status_code == 400

@@ -1,0 +1,170 @@
+import concurrent.futures
+
+import pytest
+
+from ticket_bot.web import app as app_module
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_module, "_is_local_port_open", lambda port: False)
+    return app_module.create_app(str(tmp_path / "config.yaml"))
+
+
+def test_create_persist_and_isolate_settings(app):
+    client = app.test_client()
+    first = client.post("/api/jobs", json={}).get_json()
+    second = client.post("/api/jobs", json={"name": "第二場"}).get_json()
+    assert first["debug_port"] != second["debug_port"]
+    one, two = first["id"], second["id"]
+    client.put(f"/api/settings?job={one}", json={"ticket_count": "3", "attach_debug_port": 9222, "ishow_password": "secret"})
+    settings = client.get(f"/api/settings?job={one}").get_json()["settings"]
+    assert settings["ticket_count"] == "3"
+    assert settings["attach_debug_port"] == first["debug_port"]
+    assert "ishow_password" not in settings
+    assert "ticket_count" not in client.get(f"/api/settings?job={two}").get_json()["settings"]
+    restored = app_module.create_app(app.config["TICKET_BOT_CONFIG_PATH"])
+    jobs = restored.test_client().get("/api/jobs").get_json()["jobs"]
+    assert {j["id"] for j in jobs} == {"default", one, two}
+    assert not any(j["running"] for j in jobs)
+
+
+def test_unknown_task_fails_closed(app):
+    client = app.test_client()
+    assert client.get("/api/status?job=missing").status_code == 400
+    assert client.post("/api/stop?job=missing").status_code == 400
+    assert client.get("/?job=missing").status_code == 400
+
+
+def test_default_cannot_use_other_task_port(app):
+    client = app.test_client()
+    job = client.post("/api/jobs", json={}).get_json()
+    response = client.put("/api/settings", json={"attach_debug_port": job["debug_port"]})
+    assert response.status_code == 400
+
+
+def test_create_is_atomic_under_concurrency(app):
+    registry = app.extensions["vieshow_jobs"]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = list(pool.map(lambda _: registry.create(), range(4)))
+    assert len({j.id for j in jobs}) == 4
+    assert len({j.debug_port for j in jobs}) == 4
+
+
+def test_task_launch_uses_owned_profile_and_port(app, monkeypatch):
+    client = app.test_client()
+    job = client.post("/api/jobs", json={}).get_json()
+    calls = []
+
+    def launch(port, **kwargs):
+        calls.append((port, kwargs["profile_id"]))
+        return True, "ready"
+
+    monkeypatch.setattr(app_module.browser, "_launch_handoff_browser", launch)
+    response = client.post(f'/api/launch-handoff-browser?job={job["id"]}', json={"debug_port": 9222})
+    assert response.status_code == 200
+    assert calls == [(job["debug_port"], job["id"])]
+
+
+def test_tasks_start_stop_independently(app, monkeypatch):
+    client = app.test_client()
+    one = client.post("/api/jobs", json={}).get_json()
+    two = client.post("/api/jobs", json={}).get_json()
+    monkeypatch.setattr(app_module, "_is_local_port_open", lambda port: True)
+    registry = app.extensions["vieshow_jobs"]
+    captured = []
+
+    for entry in (one, two):
+        controller = registry.get(entry["id"]).controller
+
+        def start(spec, webhook, controller=controller):
+            captured.append(spec)
+            controller.state.update(running=True, status="running")
+            return "test-run"
+
+        monkeypatch.setattr(controller, "start", start)
+    for entry in (one, two):
+        result = client.post(f'/api/start?job={entry["id"]}', json={"mode": "takeover", "takeover_config": {"cdp_url": "http://127.0.0.1:9222"}})
+        assert result.status_code == 200
+    assert [s.config.vieshow.takeover.debug_port for s in captured] == [one["debug_port"], two["debug_port"]]
+    assert captured[0].config.vieshow.takeover.cdp_url != captured[1].config.vieshow.takeover.cdp_url
+    client.post(f'/api/stop?job={one["id"]}')
+    assert client.get(f'/api/status?job={two["id"]}').get_json()["status"] == "running"
+    assert "搶票任務" in captured[0].event.name
+
+
+def test_new_task_disallows_legacy_mode(app):
+    client = app.test_client()
+    job = client.post("/api/jobs", json={}).get_json()
+    assert client.post(f'/api/start?job={job["id"]}', json={"mode": "watch"}).status_code == 400
+
+
+def test_job_snapshot_reports_phase_and_browser_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_module, "_is_local_port_open", lambda port: port == 9222)
+    app = app_module.create_app(str(tmp_path / "config.yaml"))
+    client = app.test_client()
+    client.post("/api/jobs", json={})
+    app.extensions["vieshow"].add_log("State: seat_selection")
+    jobs = {j["id"]: j for j in client.get("/api/jobs").get_json()["jobs"]}
+    assert jobs["default"]["browser_open"] is True
+    assert jobs["default"]["phase"] == "seat_selection"
+    assert jobs["default"]["last_log"].endswith("State: seat_selection")
+    other = next(j for j in jobs.values() if j["id"] != "default")
+    assert other["browser_open"] is False
+
+
+def test_focus_browser_uses_the_task_port(app, monkeypatch):
+    client = app.test_client()
+    job = client.post("/api/jobs", json={}).get_json()
+    calls = []
+
+    def fake_focus(port, page_filter, *, port_open=None):
+        calls.append((port, page_filter))
+        return True, f"已切換到 Chrome {port}", {"url": "https://www.vscinemas.com.tw/x", "title": "威秀"}
+
+    monkeypatch.setattr(app_module.browser, "_focus_handoff_browser", fake_focus)
+    data = client.post(f"/api/focus-browser?job={job['id']}").get_json()
+    assert data["status"] == "focused" and data["debug_port"] == job["debug_port"]
+    client.post("/api/focus-browser")
+    assert calls == [(job["debug_port"], "vscinemas.com.tw"), (9222, "vscinemas.com.tw")]
+
+
+def test_focus_browser_reports_closed_chrome(app):
+    response = app.test_client().post("/api/focus-browser")
+    assert response.status_code == 409
+    assert "還沒開啟" in response.get_json()["error"]
+
+
+def test_focus_target_raises_window_and_keeps_maximized(monkeypatch):
+    import asyncio
+    from ticket_bot.web import browser as browser_module
+
+    sent = []
+
+    class FakeEngine:
+        def __init__(self, **kwargs):
+            pass
+
+        async def connect(self, cdp_url, page_url_substring):
+            sent.append(("connect", cdp_url, page_url_substring))
+            return type("T", (), {"url": "https://www.vscinemas.com.tw/a", "title": "威秀"})()
+
+        async def _send(self, method, params=None):
+            sent.append((method, params or {}))
+            if method == "Browser.getWindowForTarget":
+                return {"windowId": 7, "bounds": {"windowState": "maximized"}}
+            return {}
+
+        async def close(self):
+            sent.append(("close",))
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr("ticket_bot.browser.cdp_takeover.CDPTakeoverEngine", FakeEngine)
+    monkeypatch.setattr(browser_module.asyncio, "sleep", no_sleep)
+    info = asyncio.run(browser_module._focus_target(9400, "vscinemas.com.tw"))
+    assert info["title"] == "威秀"
+    states = [p["bounds"]["windowState"] for m, *rest in sent if m == "Browser.setWindowBounds" for p in rest]
+    assert states == ["minimized", "maximized"]
+    assert ("Page.bringToFront", {}) in sent and sent[-1] == ("close",)

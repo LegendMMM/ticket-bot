@@ -1,0 +1,112 @@
+"""Atomic storage for non-secret console preferences."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+import time
+import uuid
+
+SETTING_KEYS = frozenset({
+    "attach_debug_port", "attach_page_url_substring", "ticket_count", "ticket_type",
+    "seat_preference", "watch_interval", "sale_time_date", "sale_time_time",
+    "sale_time_enabled", "movie_keyword", "theater_code", "theater_keyword",
+    "showtime_keyword", "selected_showtime_value",
+})
+
+
+def atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+class SettingsStore:
+    def __init__(self, path: Path):
+        self.path = path
+        self.lock = threading.RLock()
+
+    def read(self) -> dict:
+        with self.lock:
+            if not self.path.exists():
+                return {}
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("儲存的控制台設定格式不正確")
+            return {key: value for key, value in data.items() if key in SETTING_KEYS}
+
+    def save(self, data: dict) -> dict:
+        if not isinstance(data, dict):
+            raise ValueError("設定必須是 JSON 物件")
+        safe = {key: value for key, value in data.items() if key in SETTING_KEYS}
+        if any(not isinstance(v, (str, bool, int, float)) for v in safe.values()):
+            raise ValueError("設定欄位必須是文字或數值")
+        with self.lock:
+            merged = {**self.read(), **safe}
+            atomic_write(self.path, json.dumps(merged, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+            return merged
+
+
+CASE_SETTING_KEYS = SETTING_KEYS - {"attach_debug_port"}
+MAX_CASES = 50
+
+
+class CaseStore:
+    """Saved booking presets ("案件") shared by every console job.
+
+    A case snapshots non-secret settings plus the chosen showtime so a retry
+    can start without re-reading the showtime list. The Chrome debug port is
+    excluded because each job owns its own browser.
+    """
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.lock = threading.RLock()
+
+    def list(self) -> list[dict]:
+        with self.lock:
+            if not self.path.exists():
+                return []
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return [case for case in data if isinstance(case, dict)] if isinstance(data, list) else []
+
+    def _write(self, cases: list[dict]) -> None:
+        atomic_write(self.path, json.dumps(cases, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+
+    def save(self, data: dict) -> dict:
+        if not isinstance(data, dict):
+            raise ValueError("案件必須是 JSON 物件")
+        raw_settings = data.get("settings", {})
+        if not isinstance(raw_settings, dict):
+            raise ValueError("案件設定必須是 JSON 物件")
+        values = {key: value for key, value in raw_settings.items() if key in CASE_SETTING_KEYS}
+        if any(not isinstance(v, (str, bool, int, float)) for v in values.values()):
+            raise ValueError("案件欄位必須是文字或數值")
+        showtime = {
+            key: str(data.get(key, "") or "").strip()[:200]
+            for key in ("selected_showtime_option_id", "selected_showtime_value", "showtime_text")
+        }
+        name = str(data.get("name", "") or "").strip()[:80] or showtime["showtime_text"] or "未命名案件"
+        case = {"id": uuid.uuid4().hex[:12], "name": name, "created_at": int(time.time()),
+                "settings": values, **showtime}
+        with self.lock:
+            cases = [case, *self.list()][:MAX_CASES]
+            self._write(cases)
+        return case
+
+    def delete(self, case_id: str) -> bool:
+        with self.lock:
+            cases = self.list()
+            kept = [case for case in cases if case.get("id") != case_id]
+            if len(kept) == len(cases):
+                return False
+            self._write(kept)
+            return True

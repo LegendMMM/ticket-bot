@@ -3,8 +3,8 @@
   "configurations": [
     {
       "name": "vieshow-web",
-      "runtimeExecutable": "python",
-      "runtimeArgs": ["-m", "ticket_bot", "web", "--port", "5000"],
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["-m", "ticket_bot", "web", "--host", "127.0.0.1", "--port", "5000"],
       "port": 5000
     }
   ]

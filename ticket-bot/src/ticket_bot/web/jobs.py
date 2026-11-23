@@ -1,0 +1,99 @@
+"""Persistent task identities with independent controllers and browser profiles."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import threading
+from uuid import uuid4
+
+from ticket_bot.web.storage import SettingsStore, atomic_write
+
+
+@dataclass
+class Job:
+    id: str
+    name: str
+    debug_port: int
+    controller: object
+    settings: SettingsStore
+
+
+class JobRegistry:
+    def __init__(self, root: Path, default_controller, default_settings, factory, port_open):
+        self.root = root
+        self.lock = threading.RLock()
+        self.factory = factory
+        self.port_open = port_open
+        self.jobs = {"default": Job("default", "主要任務", 9222, default_controller, default_settings)}
+        manifest = root / "jobs.json"
+        if manifest.exists():
+            for item in json.loads(manifest.read_text(encoding="utf-8")):
+                identity, port = item["id"], item["debug_port"]
+                if (not isinstance(identity, str) or len(identity) != 32
+                        or any(c not in "0123456789abcdef" for c in identity)
+                        or not isinstance(port, int) or not 9400 <= port <= 9999
+                        or identity in self.jobs or any(j.debug_port == port for j in self.jobs.values())):
+                    raise ValueError("多任務設定格式不正確")
+                self.jobs[identity] = Job(identity, str(item["name"])[:60], port, factory(),
+                                          SettingsStore(root / identity / "settings.json"))
+
+    def get(self, identity: str) -> Job:
+        with self.lock:
+            if identity not in self.jobs:
+                raise ValueError("找不到搶票任務，請重新選擇")
+            return self.jobs[identity]
+
+    def create(self, name: str = "") -> Job:
+        with self.lock:
+            if len(self.jobs) >= 8:
+                raise ValueError("最多同時保留 8 個任務，避免過度佔用電腦資源")
+            used = {job.debug_port for job in self.jobs.values()}
+            used.add(int(self.jobs["default"].settings.read().get("attach_debug_port", 9222)))
+            port = next((p for p in range(9400, 10000) if p not in used and not self.port_open(p)), None)
+            if port is None:
+                raise ValueError("沒有可用的瀏覽器連接埠")
+            identity = uuid4().hex
+            job = Job(identity, name.strip()[:60] or f"搶票任務 {len(self.jobs) + 1}", port,
+                      self.factory(), SettingsStore(self.root / identity / "settings.json"))
+            entries = [dict(id=j.id, name=j.name, debug_port=j.debug_port)
+                       for j in [*self.jobs.values(), job] if j.id != "default"]
+            atomic_write(self.root / "jobs.json", json.dumps(entries, ensure_ascii=False, indent=2))
+            self.jobs[identity] = job
+            return job
+
+    def browser_port(self, job: Job) -> int:
+        """The Chrome debugging port this task drives right now."""
+        if job.id != "default" or job.controller.snapshot()["running"]:
+            return job.debug_port
+        try:
+            return int(job.settings.read().get("attach_debug_port", job.debug_port))
+        except (TypeError, ValueError):
+            return job.debug_port
+
+    def snapshots(self) -> list[dict]:
+        with self.lock:
+            items = []
+            for j in self.jobs.values():
+                snap = j.controller.snapshot()
+                port = self.browser_port(j)
+                logs = snap.get("logs") or []
+                items.append(dict(id=j.id, name=j.name, debug_port=port,
+                                  status=snap["status"], running=snap["running"],
+                                  phase=snap.get("phase", "idle"),
+                                  last_log=str(logs[-1]) if logs else "",
+                                  browser_open=bool(self.port_open(port))))
+            return items
+
+    def check_port(self, job: Job, port: int) -> None:
+        with self.lock:
+            for other in self.jobs.values():
+                if other.id == job.id:
+                    continue
+                reserved = other.debug_port
+                if other.id == "default":
+                    reserved = int(other.settings.read().get("attach_debug_port", 9222))
+                if other.controller.snapshot()["running"]:
+                    reserved = other.debug_port
+                if port == reserved:
+                    raise ValueError("這個瀏覽器連接埠已分配給另一個任務")

@@ -62,6 +62,10 @@ config.cloud.yaml
 config.aws-tokyo.yaml
 config.tg-bot.yaml
 config.*.local.yaml
+vieshow.settings.local.json
+vieshow-jobs.local/
+vieshow-discord.local.json
+vieshow.cases.local.json
 
 # 本機臨時整理區
 scratch/
