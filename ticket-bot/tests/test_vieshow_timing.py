@@ -27,7 +27,7 @@ def test_values_are_clamped_so_a_typo_cannot_flood_requests():
     assert clamp("presale_refresh", "0.1") == 1.0
     assert clamp("seat_refresh", 999) == 30.0
     assert clamp("rules_retry", "abc") == 0.1
-    assert clamp("continue_no_nav", float("nan")) == 0.6
+    assert clamp("continue_no_nav", float("nan")) == 1.0
 
 
 def test_timing_from_settings_reads_prefixed_keys_and_blank_means_default():

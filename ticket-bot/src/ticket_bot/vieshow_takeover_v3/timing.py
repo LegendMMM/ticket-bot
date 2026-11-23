@@ -30,7 +30,7 @@ KNOBS: tuple[TimingKnob, ...] = (
     TimingKnob("rules_retry", "訂票規定：沒勾到時重勾間隔",
                "同意規定的勾選框沒勾到時，多久再勾一次（不會先按繼續）。", 0.1, 0.05, 2.0),
     TimingKnob("continue_no_nav", "按「繼續」後：沒反應多久重按",
-               "按了繼續但頁面沒有開始換頁、也沒有在載入，多久後重按。", 0.6, 0.2, 5.0),
+               "按了繼續但頁面沒有開始換頁、也沒有在載入，多久後重按。", 1.0, 0.2, 5.0),
     TimingKnob("continue_max_wait", "按「繼續」後：換頁中最多等多久",
                "頁面已經在換頁或載入時，最多等多久才允許再按一次。", 2.0, 0.5, 10.0),
     TimingKnob("seat_refresh", "座位頁：沒空位時重整間隔",
@@ -48,7 +48,7 @@ class VieShowTiming:
     showtime_retry: float = 1.0
     after_showtime_click: float = 1.0
     rules_retry: float = 0.1
-    continue_no_nav: float = 0.6
+    continue_no_nav: float = 1.0
     continue_max_wait: float = 2.0
     seat_refresh: float = 1.0
     site_error_backoff: float = 5.0
