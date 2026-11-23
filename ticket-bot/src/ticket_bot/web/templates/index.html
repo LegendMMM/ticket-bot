@@ -222,5 +222,18 @@
     <div class="inline"><button type="button" class="btn" id="btn-discord-webhook">儲存並送測試通知</button></div>
   </form>
 </dialog>
+
+<!-- 確認框：取代原生 confirm()/prompt()，內建瀏覽器不會顯示原生對話框 -->
+<dialog id="dlg-ask" aria-labelledby="dlg-ask-title">
+  <form method="dialog" class="dialog">
+    <h2 id="dlg-ask-title">確認</h2>
+    <p class="ask-text" id="dlg-ask-text"></p>
+    <input id="dlg-ask-input" autocomplete="off" aria-labelledby="dlg-ask-text" hidden>
+    <div class="ask-actions">
+      <button value="cancel" class="btn ghost" id="dlg-ask-cancel">取消</button>
+      <button value="ok" class="btn primary" id="dlg-ask-ok">確定</button>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>

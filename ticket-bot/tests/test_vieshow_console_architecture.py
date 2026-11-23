@@ -74,3 +74,16 @@ def test_console_serves_modular_assets_and_health(tmp_path):
     for asset in ("console.js", "console.css"):
         assert asset.encode() in page.data
         assert client.get(f"/static/{asset}").status_code == 200
+
+
+def test_console_never_uses_native_dialogs():
+    """The Claude App browser pane answers confirm()/prompt() with 'cancel' instantly."""
+    import re
+    from pathlib import Path
+
+    import ticket_bot.web as web_package
+
+    source = (Path(web_package.__file__).parent / "static" / "console.js").read_text(encoding="utf-8")
+    code = "\n".join(line.split("//", 1)[0] for line in source.splitlines())
+    assert not re.search(r"(?<![\w.$])(confirm|prompt|alert)\s*\(", code)
+    assert not re.search(r"window\.(confirm|prompt|alert)\s*\(", code)

@@ -212,3 +212,5 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; width: 100%; }
 .timing-input { max-width: 220px; }
 .timing-input input { font-variant-numeric: tabular-nums; }
 #speed summary .muted { margin-left: 4px; }
+.ask-text { white-space: pre-line; color: var(--muted); }
+.ask-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }

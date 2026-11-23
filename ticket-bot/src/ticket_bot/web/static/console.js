@@ -73,6 +73,26 @@
     busy = true; render();
     try { await work(); } catch (error) { toast(error.message, true); } finally { busy = false; render(); }
   }
+  // 頁面自己畫的確認框。Claude App 內建瀏覽器的 confirm()/prompt() 不會顯示、
+  // 會直接當成「取消」，所以不能用原生對話框。input 不是 null 時回傳輸入的文字（取消回傳 null）。
+  function ask(text, {title = "確認", ok = "確定", danger = false, input = null} = {}) {
+    return new Promise((resolve) => {
+      const dialog = $("dlg-ask"), field = $("dlg-ask-input"), okButton = $("dlg-ask-ok");
+      $("dlg-ask-title").textContent = title;
+      $("dlg-ask-text").textContent = text;
+      field.hidden = input === null;
+      field.value = input ?? "";
+      okButton.textContent = ok;
+      okButton.className = `btn ${danger ? "danger" : "primary"}`;
+      dialog.returnValue = "";
+      dialog.addEventListener("close", () => {
+        const confirmed = dialog.returnValue === "ok";
+        resolve(input === null ? confirmed : (confirmed ? field.value : null));
+      }, {once: true});
+      dialog.showModal();
+      if (input === null) okButton.focus(); else { field.focus(); field.select(); }
+    });
+  }
   const pad = (n) => String(n).padStart(2, "0");
   function formatSpan(ms) {
     const total = Math.max(0, Math.floor(ms / 1000));
@@ -284,7 +304,10 @@
     if (takeover && showtimeFresh && $("showtime").options.length > 1 && !selectedShowtime().value) {
       throw new Error("已經抓到場次了，請先選一個場次。");
     }
-    if (snap?.status === "success" && !confirm("這個任務已經保留座位、正在等你付款。\n重新開始會讓 Chrome 跳離付款頁，座位可能會被放掉。\n\n確定要重新開始？")) return;
+    if (snap?.status === "success" && !(await ask(
+      "這個任務已經保留座位、正在等你付款。\n重新開始會讓 Chrome 跳離付款頁，座位可能會被放掉。",
+      {title: "確定要重新開始？", ok: "重新開始", danger: true},
+    ))) return;
     askNotificationPermission();
     const body = startPayload(mode, takeover);
     await saveNow();
@@ -300,9 +323,10 @@
     await pollStatus();
   }
   async function resetRun() {
-    if (snap?.status === "success" && !confirm(
-      "座位還保留在 Chrome 的付款頁。\n重置會讓 Chrome 回到場次頁，沒付款的座位會被放掉。\n\n已經付完款、或不要這張了才按「確定」。",
-    )) return;
+    if (snap?.status === "success" && !(await ask(
+      "座位還保留在 Chrome 的付款頁。\n重置會讓 Chrome 回到場次頁，沒付款的座位會被放掉。\n\n已經付完款、或不要這張了才按「重置」。",
+      {title: "確定要重置？", ok: "重置", danger: true},
+    ))) return;
     const job = jobId;
     const result = await api("/api/reset", "POST", {return_to_showtimes: true}, job);
     if (alertFor?.id === job) clearAlert();
@@ -363,7 +387,7 @@
   async function renameJob() {
     const job = currentJob();
     if (!job || job.id === "default") return;
-    const name = prompt("任務名稱", job.name);
+    const name = await ask("輸入新的任務名稱。", {title: "任務改名", ok: "儲存", input: job.name});
     if (name === null || !name.trim()) return;
     await api(`/api/jobs/${encodeURIComponent(job.id)}`, "PATCH", {name: name.trim()});
     await pollJobs();
@@ -371,7 +395,7 @@
   async function deleteJob() {
     const job = currentJob();
     if (!job || job.id === "default") return;
-    if (!confirm(`刪除任務「${job.name}」？\n只會從清單移除，Chrome 的登入資料會保留。`)) return;
+    if (!(await ask("只會從清單移除，Chrome 的登入資料會保留。", {title: `刪除任務「${job.name}」？`, ok: "刪除", danger: true}))) return;
     await api(`/api/jobs/${encodeURIComponent(job.id)}`, "DELETE");
     await switchJob("default");
     await pollJobs();
@@ -750,7 +774,7 @@
     $("btn-case-apply-start").addEventListener("click", () => act(async () => { applyCase(); await start(); }));
     $("btn-case-delete").addEventListener("click", () => act(async () => {
       const item = cases.find((entry) => entry.id === $("saved_case").value);
-      if (!item || !confirm(`刪除案件「${item.name}」？`)) return;
+      if (!item || !(await ask(item.name, {title: "刪除這個已存案件？", ok: "刪除", danger: true}))) return;
       await api(`/api/cases/${encodeURIComponent(item.id)}`, "DELETE");
       cases = cases.filter((entry) => entry.id !== item.id);
       renderCases();
@@ -764,6 +788,9 @@
 
     $("alert-jump").addEventListener("click", () => { if (alertFor) jumpTo(alertFor.id); });
     $("alert-close").addEventListener("click", clearAlert);
+    $("dlg-ask-input").addEventListener("keydown", (event) => {
+      if (event.key === "Enter") { event.preventDefault(); $("dlg-ask").close("ok"); }
+    });
 
     let important = false;
     try { important = localStorage.getItem("vieshow.logImportant") === "1"; } catch { /* 無法使用 localStorage */ }
