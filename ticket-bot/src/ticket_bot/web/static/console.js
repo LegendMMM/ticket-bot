@@ -1,314 +1,755 @@
 "use strict";
 (() => {
   const $ = (id) => document.getElementById(id);
-  const multiJobUI = Boolean($("jobs-list") && $("btn-new-job") && $("current-job") && $("jobs-feedback"));
-  const jobId = new URLSearchParams(location.search).get("job") || "default";
-  let assignedPort = null, jobsAvailable = false, creatingJob = false, lastJobs = "";
-  const settingKeys = ["attach_debug_port", "attach_page_url_substring", "ticket_count", "ticket_type", "seat_preference", "watch_interval", "sale_time_date", "sale_time_time", "sale_time_enabled", "movie_keyword", "theater_code", "theater_keyword", "showtime_keyword", "selected_showtime_value"];
-  const labels = {idle:"待命",running:"執行中",stopping:"停止中，正在清理",success:"已到達訂單確認頁",error:"執行失敗",stopped:"已停止"};
-  let running = false, connected = false, pendingAction = false, settingsReady = false, saveTimer, savePromise = null, lastLogs = "", rememberedShowtime = "", settingsDirty = false;
-  const phases = {idle:"等待開始",starting:"正在連接瀏覽器",ticket_showtime:"等待開賣／選擇場次",booking_option:"選擇付款選項",booking_rules:"確認訂票規定",ticket_type:"選擇票種與數量",seat_selection:"檢查座位／等待釋票",login_required:"等待登入",order_confirm:"已到達訂單確認頁",site_error:"威秀網站錯誤，稍後重試",blocked:"被威秀阻擋，已停止",unknown:"判斷頁面中",cleanup:"正在清理連線",success:"流程完成",error:"請查看下方錯誤紀錄",stopped:"已停止，可重新開始"};
-  async function api(path, method = "GET", payload, job = jobId) {
+
+  // ---------- 對照表 ----------
+  const STATUS_LABEL = {idle: "待命", running: "執行中", stopping: "停止中", success: "已到付款頁", error: "沒有搶到", stopped: "已停止"};
+  const PHASE_LABEL = {
+    idle: "等待開始", starting: "正在連接 Chrome", ticket_showtime: "等開賣／重整場次", booking_option: "選擇購票方式",
+    booking_rules: "同意訂票規定", ticket_type: "選票種與張數", seat_selection: "選位／等待釋票", login_required: "等待登入 iShow",
+    order_confirm: "已到付款頁", site_error: "威秀網站出錯，稍後自動重試", blocked: "被威秀擋下", unknown: "判斷頁面中",
+    cleanup: "正在收尾", success: "完成", error: "已結束", stopped: "已停止",
+  };
+  const STEP_OF = {ticket_showtime: 1, site_error: 1, booking_option: 2, booking_rules: 2, ticket_type: 3, seat_selection: 4, order_confirm: 5, success: 5};
+  const TICKET_TYPE = {full: "全票", student: "學生票", ishow: "會員票", senior: "敬老票", love: "愛心票"};
+  const SETTING_KEYS = ["attach_debug_port", "attach_page_url_substring", "ticket_count", "ticket_type", "seat_preference", "watch_interval",
+    "sale_time_date", "sale_time_time", "sale_time_enabled", "movie_keyword", "theater_code", "theater_keyword", "showtime_keyword", "selected_showtime_value"];
+  const FORM_KEYS = SETTING_KEYS.filter((key) => !["ticket_count", "selected_showtime_value"].includes(key));
+  const CASE_KEYS = SETTING_KEYS.filter((key) => key !== "attach_debug_port");
+
+  // ---------- 狀態 ----------
+  let jobId = new URLSearchParams(location.search).get("job") || "default";
+  let jobs = [];
+  let snap = null;
+  let connected = false;
+  let busy = false;
+  let settingsReady = false;
+  let dirty = false;
+  let saveTimer = null;
+  let savePromise = null;
+  let ticketCount = "2";
+  let showtimeFresh = false;
+  let cases = [];
+  let lastLogsKey = "";
+  let lastJobsKey = "";
+  let alertFor = null;
+  const seenStatus = new Map();
+  const acknowledged = new Set();
+  const jobEls = new Map();
+
+  // ---------- 工具 ----------
+  async function api(path, method = "GET", body, job = jobId) {
     const url = new URL(path, location.origin);
-    if (url.pathname !== "/api/jobs" && !url.pathname.startsWith("/api/notifications/discord")) url.searchParams.set("job", job);
+    if (!url.pathname.startsWith("/api/jobs") && !url.pathname.startsWith("/api/notifications/discord")) url.searchParams.set("job", job);
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20000);
+    const timer = setTimeout(() => controller.abort(), 20000);
     try {
-      const response = await fetch(url, {method, signal:controller.signal, headers:{"Content-Type":"application/json"}, ...(payload === undefined ? {} : {body:JSON.stringify(payload)})});
-      const data = await response.json();
+      const response = await fetch(url, {
+        method, signal: controller.signal, headers: {"Content-Type": "application/json"},
+        ...(body === undefined ? {} : {body: JSON.stringify(body)}),
+      });
+      let data = {};
+      try { data = await response.json(); } catch { /* 非 JSON 回應 */ }
       if (!response.ok) throw new Error(data.error || `伺服器回應 ${response.status}`);
       return data;
-    } finally { clearTimeout(timeout); }
+    } catch (error) {
+      if (error.name === "AbortError") throw new Error("控制台沒有回應（逾時）");
+      throw error;
+    } finally { clearTimeout(timer); }
   }
-  function message(text, error = false) { $("feedback").hidden = false; $("feedback").className = `banner ${error ? "error" : "success"}`; $("feedback").textContent = text; }
-  function buttons() {
-    const locked = running || pendingAction || creatingJob || !connected || !settingsReady;
-    $("run-settings").disabled = locked;
-    $("btn-takeover").disabled = locked;
-    $("btn-stop").disabled = !running || pendingAction || !connected;
-    $("btn-stop-quick").disabled = $("btn-stop").disabled;
-    $("btn-focus-browser").disabled = !connected;
-    $("btn-focus-browser-2").disabled = !connected;
-    $("sale_time_date").disabled = locked || !$("sale_time_enabled").checked;
-    $("sale_time_time").disabled = locked || !$("sale_time_enabled").checked;
-    $("attach_debug_port").disabled = locked || jobId !== "default";
-    if (multiJobUI) $("btn-new-job").disabled = creatingJob || !jobsAvailable;
-    $("btn-run").disabled = locked || jobId !== "default";
-    $("btn-watch").disabled = locked || jobId !== "default";
+  let toastTimer = null;
+  function toast(text, bad = false) {
+    const el = $("toast");
+    el.textContent = text;
+    el.className = `toast${bad ? " bad" : ""}`;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, bad ? 7000 : 3500);
   }
-  async function focusBrowser(targetJob = jobId, name = "") {
-    try {
-      const result = await api("/api/focus-browser", "POST", {}, targetJob);
-      const where = result.title ? `（${result.title}）` : "";
-      message(`${name ? `「${name}」` : ""}${result.message || "已切換到 Chrome"}${where}`);
-    } catch(error) { message(error.message, true); }
+  async function act(work) {
+    if (busy) return;
+    busy = true; render();
+    try { await work(); } catch (error) { toast(error.message, true); } finally { busy = false; render(); }
   }
-  async function pollJobs() {
-    if (!multiJobUI) return;
-    try {
-      const data = await api("/api/jobs");
-      if (!Array.isArray(data.jobs)) throw new Error("任務清單格式錯誤");
-      const current = data.jobs.find(job => job.id === jobId);
-      jobsAvailable = true;
-      $("jobs-feedback").textContent = "";
-      const serializedJobs = JSON.stringify(data.jobs.map(job => ({id:job.id,name:job.name,debug_port:job.debug_port,status:job.status,running:job.running,phase:job.phase,browser_open:job.browser_open})));
-      if (serializedJobs !== lastJobs) {
-        const fragment = document.createDocumentFragment();
-        for (const job of data.jobs) {
-          const card = document.createElement("div");
-          card.className = `job-card${job.id === jobId ? " active" : ""}`;
-          const link = document.createElement("a");
-          link.href = `/?job=${encodeURIComponent(job.id)}`;
-          link.className = "job-link";
-          if (job.id === jobId) link.setAttribute("aria-current", "page");
-          const name = document.createElement("strong"); name.textContent = job.name || job.id;
-          const status = document.createElement("span");
-          status.textContent = job.running ? (phases[job.phase] || "執行中") : (labels[job.status] || "待命");
-          link.append(name, status);
-          link.addEventListener("click", async event => { if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return; event.preventDefault(); if (creatingJob) return; await action(async () => { await saveSettings(); location.assign(link.href); }); });
-          const meta = document.createElement("div"); meta.className = "job-meta";
-          const dot = document.createElement("span"); dot.className = `chrome-dot${job.browser_open ? " on" : ""}`;
-          const port = document.createElement("span"); port.textContent = `Chrome ${job.debug_port} ${job.browser_open ? "已開啟" : "未開啟"}`;
-          meta.append(dot, port);
-          const focus = document.createElement("button");
-          focus.type = "button"; focus.className = "secondary job-focus"; focus.textContent = "跳到 Chrome";
-          focus.disabled = !job.browser_open;
-          focus.title = job.browser_open ? `把「${job.name || job.id}」的 Chrome 叫到最前面` : "這個任務的 Chrome 還沒開啟";
-          focus.addEventListener("click", () => focusBrowser(job.id, job.name || job.id));
-          card.append(link, meta, focus);
-          fragment.append(card);
-        }
-        $("jobs-list").replaceChildren(fragment);
-        lastJobs = serializedJobs;
-      }
-      if (current) {
-        assignedPort = current.debug_port;
-        if (jobId !== "default") $("attach_debug_port").value = String(assignedPort);
-        $("current-job").textContent = `目前操作：${current.name || current.id}。開始、停止與設定只影響這個任務。`;
-        document.title = `${current.name || current.id} · 威秀搶票控制台`;
-        $("qb-title").textContent = `${current.name || current.id} · Chrome ${current.debug_port}`;
-      } else $("jobs-feedback").textContent = "目前任務不存在，請切換清單中的任務。";
-    } catch(error) { jobsAvailable = false; $("jobs-feedback").textContent = `無法更新任務清單：${error.message}`; }
-    buttons();
+  const pad = (n) => String(n).padStart(2, "0");
+  function formatSpan(ms) {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    const d = Math.floor(total / 86400), h = Math.floor((total % 86400) / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
+    return d ? `${d} 天 ${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(h)}:${pad(m)}:${pad(s)}`;
   }
-  async function jobsLoop() { if (!multiJobUI) return; await pollJobs(); setTimeout(jobsLoop, 5000); }
-  function settings() { return Object.fromEntries(settingKeys.map(key => [key, key === "sale_time_enabled" ? $(key).checked : key === "selected_showtime_value" ? rememberedShowtime : $(key).value])); }
-  async function saveSettings() {
+  function parseSaleAt(text) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})/.exec(String(text || ""));
+    return match ? new Date(+match[1], +match[2] - 1, +match[3], +match[4], +match[5]).getTime() : null;
+  }
+  const currentJob = () => jobs.find((job) => job.id === jobId);
+  const isRunning = () => Boolean(snap && (snap.running || snap.status === "stopping"));
+  const chromeOpen = () => Boolean(currentJob()?.browser_open);
+  const isBlocked = (s) => Boolean(s && s.status === "error" && s.blocked_reason);
+
+  // ---------- 設定表單 ----------
+  function readSettings() {
+    const values = {};
+    for (const key of FORM_KEYS) values[key] = key === "sale_time_enabled" ? $(key).checked : $(key).value;
+    values.ticket_count = ticketCount;
+    values.selected_showtime_value = selectedShowtime().value;
+    return values;
+  }
+  function applySettings(values) {
+    for (const key of FORM_KEYS) {
+      if (!Object.hasOwn(values, key)) continue;
+      if (key === "sale_time_enabled") $(key).checked = values[key] === true;
+      else $(key).value = String(values[key] ?? "");
+    }
+    if (Object.hasOwn(values, "ticket_count")) setTicketCount(String(values.ticket_count || "2"));
+    syncSeatSeg(); syncSaleFields();
+  }
+  function setTicketCount(value) {
+    ticketCount = value;
+    for (const button of $("ticket-count-seg").children) button.setAttribute("aria-checked", String(button.dataset.value === value));
+  }
+  const SEAT_PRESETS = ["center", "front", "back"];
+  function syncSeatSeg() {
+    // 威秀流程只認 front / back，其他值（含舊的指定座位）一律當成中間。
+    const raw = $("seat_preference").value.trim().toLowerCase();
+    const value = SEAT_PRESETS.includes(raw) ? raw : "center";
+    for (const button of $("seat-seg").children) button.setAttribute("aria-checked", String(button.dataset.seat === value));
+  }
+  function syncSaleFields() {
+    const on = $("sale_time_enabled").checked;
+    $("sale-fields").hidden = !on;
+    $("sale-hint").textContent = on ? "到開賣時間前每 5 秒重整場次頁，時間一到立刻開始。" : "關閉時，按「開始接手」就立刻開始。";
+  }
+  function selectedShowtime() {
+    const option = $("showtime").selectedOptions[0];
+    const value = option?.dataset.value || "";
+    const fresh = showtimeFresh && option && !["", "saved"].includes(option.value);
+    return {value, optionId: fresh ? option.value : "", text: option && option.value ? option.textContent : ""};
+  }
+  function setShowtimeOptions(items, keepValue) {
+    const select = $("showtime");
+    const options = [new Option(items.length ? "請選擇場次" : "接手目前頁面（不指定）", "")];
+    for (const [index, item] of items.entries()) {
+      const label = String(item.text || item.value || `場次 ${index + 1}`);
+      const option = new Option(item.unavailable ? `${label}（售完／未開放）` : label, String(item.optionId ?? item.option_id ?? index));
+      option.dataset.value = String(item.value || item.text || "");
+      options.push(option);
+    }
+    select.replaceChildren(...options);
+    const match = Array.from(select.options).find((option) => keepValue && option.dataset.value === keepValue);
+    if (match) select.value = match.value;
+    else if (items.length === 1) select.selectedIndex = 1;
+  }
+  function setRememberedShowtime(value, label = "上次選擇") {
+    const select = $("showtime");
+    const options = [new Option("接手目前頁面（不指定）", "")];
+    if (value) {
+      const option = new Option(`${value}（${label}）`, "saved");
+      option.dataset.value = value;
+      options.push(option);
+    }
+    select.replaceChildren(...options);
+    select.value = value ? "saved" : "";
+    showtimeFresh = false;
+  }
+  function scheduleSave() {
+    if (!settingsReady) return;
+    dirty = true;
+    $("save-state").textContent = "儲存中…";
     clearTimeout(saveTimer);
-    if (savePromise) return savePromise;
-    if (!settingsReady || !settingsDirty) return;
+    saveTimer = setTimeout(() => { saveNow().catch(() => {}); }, 400);
+  }
+  async function saveNow() {
+    clearTimeout(saveTimer);
+    if (savePromise) await savePromise.catch(() => {});
+    if (!settingsReady || !dirty) return;
+    const job = jobId;
     savePromise = (async () => {
       try {
-        while (settingsDirty) {
-          const snapshot = settings();
-          await api("/api/settings", "PUT", {settings:snapshot});
-          settingsDirty = JSON.stringify(snapshot) !== JSON.stringify(settings());
+        while (dirty && job === jobId) {
+          const values = readSettings();
+          dirty = false;
+          await api("/api/settings", "PUT", {settings: values}, job);
         }
-        $("settings-status").textContent = "設定已儲存；登入資訊與 Webhook 不包含在內。";
-      } catch(error) {
-        settingsDirty = true;
-        $("settings-status").textContent = `設定尚未儲存：${error.message}`;
+        $("save-state").textContent = "已自動儲存";
+      } catch (error) {
+        dirty = true;
+        $("save-state").textContent = `沒有儲存：${error.message}`;
         throw error;
       } finally { savePromise = null; }
     })();
     return savePromise;
   }
-  function scheduleSave() { settingsDirty = true; clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveSettings().catch(() => {}); }, 450); }
-  function syncSelection() { const option = $("selected_showtime_option_id").selectedOptions[0]; $("selected_showtime_value").value = option?.dataset.value || ""; rememberedShowtime = $("selected_showtime_value").value; }
-  function renderShowtimes(items) {
-    const previous = rememberedShowtime || $("selected_showtime_value").value;
-    const select = $("selected_showtime_option_id");
-    select.replaceChildren(new Option(items.length ? "請選擇場次" : "目前沒有可讀取的場次", ""));
-    items.forEach((item, index) => { const option = new Option(String(item.text || item.value || `場次 ${index + 1}`), String(item.option_id ?? item.optionId ?? item.id ?? index)); option.dataset.value = String(item.value || item.text || ""); select.append(option); });
-    const matches = Array.from(select.options).filter(option => option.dataset.value === previous && previous);
-    if (matches.length === 1) select.value = matches[0].value;
-    else if (!previous && items.length === 1) select.selectedIndex = 1;
-    syncSelection();
-    $("showtime-hint").textContent = previous && matches.length !== 1 ? "上次的場次已不在目前清單，請重新選擇。" : `已讀取 ${items.length} 個場次。`;
-    scheduleSave();
+  async function loadSettings() {
+    settingsReady = false;
+    $("save-state").textContent = "讀取設定中…";
+    const job = jobId;
+    try {
+      const data = await api("/api/settings", "GET", undefined, job);
+      if (job !== jobId) return;
+      const values = data.settings || {};
+      applySettings(values);
+      setRememberedShowtime(String(values.selected_showtime_value || ""));
+      $("showtime-hint").textContent = "Chrome 停在電影場次頁時按「抓場次」。已在票種或座位頁可以不指定。";
+      $("save-state").textContent = "修改會自動儲存";
+    } catch (error) {
+      $("save-state").textContent = `讀不到設定：${error.message}`;
+    }
+    if (job === jobId) { settingsReady = true; render(); }
   }
-  let savedCases = [];
-  const caseSettingKeys = settingKeys.filter(key => key !== "attach_debug_port");
+
+  // ---------- 已存案件 ----------
   function renderCases(selectId = "") {
     const select = $("saved_case");
-    select.replaceChildren(new Option(savedCases.length ? "選擇已存案件" : "尚無已存案件", ""));
-    for (const item of savedCases) select.append(new Option(String(item.name || item.id), String(item.id)));
+    select.replaceChildren(new Option(cases.length ? "選擇已存案件…" : "尚無已存案件", ""));
+    for (const item of cases) select.append(new Option(String(item.name || item.id), String(item.id)));
     if (selectId) select.value = selectId;
+    render();
   }
   async function loadCases() {
-    try { const data = await api("/api/cases"); savedCases = Array.isArray(data.cases) ? data.cases : []; renderCases(); }
-    catch(error) { $("case-hint").textContent = `無法讀取已存案件：${error.message}`; }
+    try { const data = await api("/api/cases"); cases = Array.isArray(data.cases) ? data.cases : []; renderCases(); }
+    catch (error) { toast(`讀不到已存案件：${error.message}`, true); }
   }
   function caseName() {
-    const option = $("selected_showtime_option_id").selectedOptions[0];
-    const showtime = option && option.value !== "" ? option.textContent : "目前頁面";
-    const ticket = $("ticket_type").selectedOptions[0]?.textContent || $("ticket_type").value;
+    const show = selectedShowtime();
     const sale = $("sale_time_enabled").checked ? `${$("sale_time_date").value} ${$("sale_time_time").value} 開賣` : "立即接手";
-    return `${showtime} · ${$("ticket_count").value} 張${ticket} · ${sale}`;
+    return `${show.value || "目前頁面"} · ${ticketCount} 張${TICKET_TYPE[$("ticket_type").value] || ""} · ${sale}`;
   }
   async function saveCase() {
-    const option = $("selected_showtime_option_id").selectedOptions[0];
-    const values = settings();
+    const values = readSettings();
+    const show = selectedShowtime();
     const data = await api("/api/cases", "POST", {
       name: caseName(),
-      settings: Object.fromEntries(caseSettingKeys.map(key => [key, values[key]])),
-      selected_showtime_option_id: $("selected_showtime_option_id").value,
-      selected_showtime_value: $("selected_showtime_value").value || rememberedShowtime,
-      showtime_text: option && option.value !== "" ? option.textContent : "",
+      settings: Object.fromEntries(CASE_KEYS.map((key) => [key, values[key]])),
+      selected_showtime_option_id: show.optionId,
+      selected_showtime_value: show.value,
+      showtime_text: show.text,
     });
-    savedCases = [data.case, ...savedCases.filter(item => item.id !== data.case.id)];
+    cases = [data.case, ...cases.filter((item) => item.id !== data.case.id)];
     renderCases(data.case.id);
-    $("case-hint").textContent = `已儲存案件：${data.case.name}`;
+    toast(`已存成案件：${data.case.name}`);
   }
   function applyCase() {
-    const item = savedCases.find(entry => entry.id === $("saved_case").value);
-    if (!item) throw new Error("請先選擇要套用的案件。");
-    const values = item.settings || {};
-    for (const key of caseSettingKeys) {
-      if (key === "selected_showtime_value" || !Object.hasOwn(values, key)) continue;
-      if (key === "sale_time_enabled") $(key).checked = values[key] === true; else $(key).value = String(values[key] ?? "");
-    }
-    const select = $("selected_showtime_option_id");
-    if (item.selected_showtime_option_id !== "" || item.selected_showtime_value) {
-      const option = new Option(item.showtime_text || item.selected_showtime_value || "已存場次", String(item.selected_showtime_option_id ?? ""));
-      option.dataset.value = String(item.selected_showtime_value || "");
-      select.replaceChildren(new Option("請選擇場次", ""), option);
-      select.value = option.value;
-    } else select.replaceChildren(new Option("案件未指定場次（接手目前頁面）", ""));
-    syncSelection();
-    $("showtime-hint").textContent = "已套用案件場次；若威秀頁面換了電影或影城，請重新抓場次。";
-    $("case-hint").textContent = `已套用案件：${item.name}`;
-    buttons(); scheduleSave();
+    const item = cases.find((entry) => entry.id === $("saved_case").value);
+    if (!item) throw new Error("請先選一個已存案件。");
+    const values = {...(item.settings || {})};
+    delete values.attach_debug_port;
+    applySettings(values);
+    setRememberedShowtime(String(item.selected_showtime_value || values.selected_showtime_value || ""), "案件");
+    scheduleSave();
     return item;
   }
-  async function action(work) { if (pendingAction) return; pendingAction = true; buttons(); try { await work(); } catch(error) { message(error.message, true); } finally { pendingAction = false; buttons(); } }
-  function payload(mode, takeover) {
-    const values = settings();
-    values.selected_showtime_value = takeover ? $("selected_showtime_value").value : "";
+
+  // ---------- 動作 ----------
+  function startPayload(mode, takeover) {
+    const values = readSettings();
+    const show = selectedShowtime();
     const scheduled = values.sale_time_enabled;
-    if (scheduled && (!values.sale_time_date || !values.sale_time_time)) throw new Error("請填寫完整開賣日期與時間。");
+    if (scheduled && (!values.sale_time_date || !values.sale_time_time)) throw new Error("請填完整的開賣日期與時間。");
     const saleTime = scheduled ? `${values.sale_time_date} ${values.sale_time_time}:00` : "";
-    $("sale_time").value = saleTime;
-    return {...values, mode, takeover, sale_time:saleTime, sale_time_date:scheduled ? values.sale_time_date : "", sale_time_time:scheduled ? values.sale_time_time : "", selected_showtime_option_id:$("selected_showtime_option_id").value, takeover_config:{enabled:takeover,debug_port:values.attach_debug_port,cdp_url:takeover ? `http://127.0.0.1:${values.attach_debug_port}` : "",page_url_substring:values.attach_page_url_substring,selected_showtime_option_id:$("selected_showtime_option_id").value,selected_showtime_value:values.selected_showtime_value},ishow_email:$("ishow_email").value.trim(),ishow_password:$("ishow_password").value};
+    const showtimeValue = takeover ? show.value : "";
+    return {
+      ...values, mode, takeover, sale_time: saleTime,
+      sale_time_date: scheduled ? values.sale_time_date : "", sale_time_time: scheduled ? values.sale_time_time : "",
+      selected_showtime_value: showtimeValue, selected_showtime_option_id: show.optionId,
+      takeover_config: {
+        enabled: takeover, debug_port: values.attach_debug_port,
+        cdp_url: takeover ? `http://127.0.0.1:${values.attach_debug_port}` : "",
+        page_url_substring: values.attach_page_url_substring,
+        selected_showtime_option_id: show.optionId, selected_showtime_value: showtimeValue,
+      },
+      ishow_email: $("ishow_email").value.trim(), ishow_password: $("ishow_password").value,
+    };
   }
-  async function start(mode, takeover) {
-    await action(async () => {
-      if (jobId !== "default" && !takeover) throw new Error("獨立任務只支援接手模式，請使用「開始接手」。");
-      if (takeover && $("selected_showtime_option_id").options.length > 1 && !$("selected_showtime_value").value) throw new Error("請先選擇目標場次。");
-      const data = payload(mode, takeover);
-      await saveSettings();
-      await api("/api/start", "POST", data);
-      running = true;
-      $("ishow_password").value = "";
-      message("已送出接手要求，請查看執行紀錄。");
-      await poll();
+  function askNotificationPermission() {
+    try { if ("Notification" in window && Notification.permission === "default") Notification.requestPermission(); } catch { /* 不支援 */ }
+  }
+  async function start(mode = "takeover", takeover = true) {
+    if (takeover && showtimeFresh && $("showtime").options.length > 1 && !selectedShowtime().value) {
+      throw new Error("已經抓到場次了，請先選一個場次。");
+    }
+    if (snap?.status === "success" && !confirm("這個任務已經保留座位、正在等你付款。\n重新開始會讓 Chrome 跳離付款頁，座位可能會被放掉。\n\n確定要重新開始？")) return;
+    askNotificationPermission();
+    const body = startPayload(mode, takeover);
+    await saveNow();
+    await api("/api/start", "POST", body);
+    $("ishow_password").value = "";
+    acknowledged.delete(jobId);
+    toast(takeover ? "已開始接手" : "已開始");
+    await pollStatus();
+  }
+  async function stop() {
+    await api("/api/stop", "POST");
+    toast("已要求停止");
+    await pollStatus();
+  }
+  async function launchChrome() {
+    const port = $("attach_debug_port").value;
+    const result = await api("/api/launch-handoff-browser", "POST", {attach_debug_port: port});
+    toast(result.message || "Chrome 已開啟，請登入並打開電影場次頁。");
+    await pollJobs();
+  }
+  async function jumpTo(job = jobId) {
+    try {
+      const result = await api("/api/focus-browser", "POST", {}, job);
+      toast(`${result.message || "已切換到 Chrome"}${result.title ? `（${result.title}）` : ""}`);
+    } catch (error) { toast(error.message, true); }
+  }
+  async function fetchShowtimes() {
+    const keep = selectedShowtime().value;
+    const data = await api("/api/takeover/showtimes", "POST", {
+      debug_port: $("attach_debug_port").value, page_url_substring: $("attach_page_url_substring").value.trim(),
     });
+    const items = Array.isArray(data.showtimes) ? data.showtimes : [];
+    showtimeFresh = true;
+    setShowtimeOptions(items, keep);
+    $("showtime-hint").textContent = items.length ? `抓到 ${items.length} 個場次。` : "這一頁沒有場次按鈕。請在 Chrome 打開電影的場次頁再抓一次。";
+    scheduleSave();
   }
+  async function switchJob(id) {
+    if (id === jobId) return;
+    try { await saveNow(); } catch { /* 儲存失敗也允許切換，錯誤已顯示 */ }
+    jobId = id;
+    history.replaceState(null, "", id === "default" ? "/" : `/?job=${encodeURIComponent(id)}`);
+    snap = null; lastLogsKey = ""; showtimeFresh = false;
+    $("log-box").replaceChildren(logLine("讀取中…", "muted"));
+    $("ishow_password").value = "";
+    renderJobs(); render();
+    await Promise.all([loadSettings(), pollStatus()]);
+  }
+  async function newJob() {
+    await saveNow().catch(() => {});
+    const job = await api("/api/jobs", "POST", {});
+    await pollJobs();
+    await switchJob(job.id);
+    toast(`已新增「${job.name}」，Chrome 連接埠 ${job.debug_port}`);
+  }
+  async function renameJob() {
+    const job = currentJob();
+    if (!job || job.id === "default") return;
+    const name = prompt("任務名稱", job.name);
+    if (name === null || !name.trim()) return;
+    await api(`/api/jobs/${encodeURIComponent(job.id)}`, "PATCH", {name: name.trim()});
+    await pollJobs();
+  }
+  async function deleteJob() {
+    const job = currentJob();
+    if (!job || job.id === "default") return;
+    if (!confirm(`刪除任務「${job.name}」？\n只會從清單移除，Chrome 的登入資料會保留。`)) return;
+    await api(`/api/jobs/${encodeURIComponent(job.id)}`, "DELETE");
+    await switchJob("default");
+    await pollJobs();
+    toast(`已刪除「${job.name}」`);
+  }
+
+  // ---------- 提醒 ----------
+  function beep() {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      [0, 0.25, 0.5].forEach((offset) => {
+        const osc = ctx.createOscillator(), gain = ctx.createGain();
+        osc.frequency.value = 880; osc.connect(gain); gain.connect(ctx.destination);
+        gain.gain.setValueAtTime(0.0001, ctx.currentTime + offset);
+        gain.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + offset + 0.2);
+        osc.start(ctx.currentTime + offset); osc.stop(ctx.currentTime + offset + 0.22);
+      });
+    } catch { /* 瀏覽器不允許播放 */ }
+  }
+  function raiseAlert(job, kind) {
+    const good = kind === "ok";
+    // 已保留座位的提醒最重要，別讓後來的「被擋下」蓋掉它。
+    if (!good && alertFor?.kind === "ok" && !$("alert").hidden) {
+      toast(`${job.name}：被威秀擋下（${job.blocked_reason}）`, true);
+      renderJobs(); return;
+    }
+    alertFor = {id: job.id, kind};
+    $("alert").className = `alert${good ? "" : " bad"}`;
+    $("alert-title").textContent = good ? `${job.name}：已保留座位！` : `${job.name}：被威秀擋下，已停止`;
+    $("alert-text").textContent = good
+      ? "請馬上到 Chrome 登入並付款，座位只保留約 10 分鐘。不要重新開始這個任務，會把頁面跳走。"
+      : `原因：${job.blocked_reason}。請到 Chrome 手動處理（驗證、等一下再試），再重新開始。`;
+    $("alert").hidden = false;
+    if (good) beep();
+    try {
+      if ("Notification" in window && Notification.permission === "granted") {
+        new Notification(good ? "威秀：已保留座位，請付款" : "威秀：被擋下，已停止", {body: job.name, requireInteraction: good});
+      }
+    } catch { /* 系統通知失敗不影響 */ }
+    renderJobs(); render();
+  }
+  function clearAlert() {
+    if (alertFor) acknowledged.add(alertFor.id);
+    alertFor = null;
+    $("alert").hidden = true;
+    renderJobs(); render();
+  }
+
+  // ---------- 任務清單 ----------
+  const JUMP_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5V13a.5.5 0 0 1-.5.5h-8A.5.5 0 0 1 3 13V5a.5.5 0 0 1 .5-.5H7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  function dotClass(job) {
+    if (job.running) return job.status === "stopping" ? "stopping" : "running";
+    if (job.status === "error" && job.blocked_reason) return "blocked";
+    return job.status || "idle";
+  }
+  function jobSummary(job) {
+    const s = job.summary || {};
+    const show = s.showtime || "目前頁面";
+    const count = s.ticket_count ? `${s.ticket_count} 張${TICKET_TYPE[s.ticket_type] || ""}` : "";
+    return [show, count].filter(Boolean).join(" · ");
+  }
+  function jobStateText(job, now = Date.now()) {
+    const saleAt = parseSaleAt(job.summary?.sale_at);
+    if (job.running) {
+      if (saleAt && saleAt > now && (job.phase === "ticket_showtime" || job.phase === "starting")) return `等開賣 ${formatSpan(saleAt - now)}`;
+      return PHASE_LABEL[job.phase] || "執行中";
+    }
+    if (job.status === "success") return "已到付款頁！";
+    if (job.status === "error" && job.blocked_reason) return "被威秀擋下";
+    const label = STATUS_LABEL[job.status] || "待命";
+    return job.browser_open ? label : `${label} · Chrome 未開`;
+  }
+  function renderJobs() {
+    const list = $("task-list");
+    const key = JSON.stringify(jobs.map((job) => job.id));
+    if (key !== lastJobsKey) {
+      jobEls.clear();
+      const items = jobs.map((job) => {
+        const li = document.createElement("li");
+        li.className = "task";
+        const main = document.createElement("button");
+        main.type = "button"; main.className = "task-main";
+        const dot = document.createElement("span"); dot.className = "status-dot";
+        const name = document.createElement("span"); name.className = "task-name";
+        const sub = document.createElement("span"); sub.className = "task-sub";
+        const state = document.createElement("span"); state.className = "task-state";
+        main.append(dot, name, sub, state);
+        main.addEventListener("click", () => switchJob(job.id));
+        const jump = document.createElement("button");
+        jump.type = "button"; jump.className = "task-jump"; jump.innerHTML = JUMP_ICON;
+        jump.addEventListener("click", () => jumpTo(job.id));
+        li.append(main, jump);
+        jobEls.set(job.id, {li, main, dot, name, sub, state, jump});
+        return li;
+      });
+      list.replaceChildren(...(items.length ? items : [Object.assign(document.createElement("li"), {className: "muted pad", textContent: "沒有任務"})]));
+      lastJobsKey = key;
+    }
+    for (const job of jobs) {
+      const el = jobEls.get(job.id);
+      if (!el) continue;
+      el.li.classList.toggle("active", job.id === jobId);
+      el.li.classList.toggle("alerting", job.status === "success" && !acknowledged.has(job.id));
+      if (job.id === jobId) el.main.setAttribute("aria-current", "true"); else el.main.removeAttribute("aria-current");
+      el.dot.className = `status-dot ${dotClass(job)}`;
+      el.name.textContent = job.name || job.id;
+      el.sub.textContent = jobSummary(job);
+      el.state.textContent = jobStateText(job);
+      el.state.classList.toggle("live", Boolean(job.running));
+      el.jump.disabled = !job.browser_open;
+      const label = job.browser_open ? `跳到「${job.name}」的 Chrome（${job.debug_port}）` : `「${job.name}」的 Chrome 還沒開（${job.debug_port}）`;
+      el.jump.title = label; el.jump.setAttribute("aria-label", label);
+    }
+  }
+  async function pollJobs() {
+    try {
+      const data = await api("/api/jobs");
+      jobs = Array.isArray(data.jobs) ? data.jobs : [];
+      if (jobs.length && !jobs.some((job) => job.id === jobId)) { await switchJob("default"); return; }
+      for (const job of jobs) {
+        const previous = seenStatus.get(job.id);
+        const blocked = job.status === "error" && job.blocked_reason;
+        if (previous !== undefined && previous !== job.status) {
+          if (job.status === "success") { acknowledged.delete(job.id); raiseAlert(job, "ok"); }
+          else if (blocked) raiseAlert(job, "bad");
+        }
+        seenStatus.set(job.id, job.status);
+      }
+      renderJobs(); render();
+    } catch { /* 連線狀態由 pollStatus 顯示 */ }
+  }
+
+  // ---------- 目前任務 ----------
   function logClass(line) {
     const classes = [];
-    if (/\[error\]|error|failed|失敗|錯誤|阻擋|stalled|timed out|無法/i.test(line)) classes.push("err");
-    else if (/已保留座位|Finished successfully|notification sent|已到達訂單/i.test(line)) classes.push("ok");
+    if (/\[error\]|error|failed|失敗|錯誤|阻擋|擋下|stalled|timed out|無法/i.test(line)) classes.push("err");
+    else if (/已保留座位|Finished successfully|notification sent|已到達訂單|已到付款/i.test(line)) classes.push("ok");
     else if (/\] State: /.test(line)) classes.push("state");
     if (/（重複 ×\d+）$/.test(line)) classes.push("rep");
     return classes.join(" ");
   }
-  function renderStatus(data) {
-    running = Boolean(data.running) || data.status === "stopping";
-    $("status-text").textContent = labels[data.status] || data.status || "待命";
-    $("status-dot").className = `dot ${Object.hasOwn(labels, data.status) ? data.status : "idle"}`;
-    $("status-meta").textContent = phases[data.phase] || (running ? "系統正在接手，請留意瀏覽器與紀錄。" : "可調整設定後開始接手。");
-    $("status-mode").textContent = {takeover:"接手模式",run:"傳統執行",watch:"持續監看"}[data.mode] || "待命";
-    $("run-id").textContent = data.run_id ? `執行編號：${data.run_id}` : "";
-    const notice = {sent:"已傳送",sending:"正在傳送",pending:"等待流程結果",failed:"傳送失敗",rejected:"Discord 拒絕通知",not_sent:"尚未傳送",not_configured:"尚未設定",disabled:"已停用"};
-    $("discord-status").textContent = `${data.discord_enabled === false ? "通知已停用" : "通知已啟用"} · ${data.discord_configured ? "Webhook 已設定" : "Webhook 尚未設定"} · ${data.discord_mention_configured ? "已設定 @ 提及" : "不 @ 提及"} · ${data.discord_notification_sent ? "通知已傳送" : notice[data.notification_status] || "尚未傳送通知"}`;
-    const lines = Array.isArray(data.logs) ? data.logs : [];
-    $("qb-dot").className = $("status-dot").className;
-    $("qb-phase").textContent = `${$("status-text").textContent} · ${$("status-meta").textContent}`;
-    const last = lines.length ? String(lines[lines.length - 1]) : "";
-    $("qb-last").textContent = last; $("qb-last").title = last;
-    const serialized = JSON.stringify(lines);
-    if (serialized !== lastLogs) { const box = $("log-box"); const follow = box.scrollHeight - box.scrollTop - box.clientHeight < 50; box.replaceChildren(...(lines.length ? lines : ["等待執行紀錄…"]).map(line => { const div = document.createElement("div"); div.className = `log ${logClass(String(line))}`.trim(); div.textContent = String(line); return div; })); if (follow) box.scrollTop = box.scrollHeight; lastLogs = serialized; }
-    buttons();
-    if (data.status === "stopping") $("btn-stop").disabled = true;
+  function logLine(text, cls = "") {
+    const div = document.createElement("div");
+    div.className = `log ${cls}`.trim();
+    div.textContent = text;
+    return div;
   }
-  async function poll() {
-    try { const data = await api("/api/status"); connected = true; $("connection").hidden = true; renderStatus(data); }
-    catch(error) { connected = false; $("connection").hidden = false; $("connection").className = "banner error"; $("connection").textContent = `控制台連線中斷，無法確認執行狀態：${error.message}。正在重新連線…`; buttons(); }
+  function renderLogs(lines) {
+    const key = JSON.stringify(lines);
+    if (key === lastLogsKey) return;
+    lastLogsKey = key;
+    const box = $("log-box");
+    const follow = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    box.replaceChildren(...(lines.length ? lines.map((line) => logLine(String(line), logClass(String(line)))) : [logLine("還沒有紀錄。", "muted")]));
+    if (follow) box.scrollTop = box.scrollHeight;
   }
-  async function pollLoop() { await poll(); setTimeout(pollLoop, 1000); }
-  async function initDiscordPreferences() {
-    if (!$("discord-preferences") || !$("discord_enabled") || !$("discord_mention_user_id") || !$("btn-discord-preferences") || !$("discord-preferences-status")) return;
-    const feedback = $("discord-preferences-status");
+  function saleTarget() {
+    if (!$("sale_time_enabled").checked) return null;
+    return parseSaleAt(`${$("sale_time_date").value} ${$("sale_time_time").value}`);
+  }
+  function currentStep() {
+    if (!snap) return -1;
+    if (snap.status === "success") return 5;
+    if (!isRunning()) return -1;
+    const sale = saleTarget();
+    if (snap.phase === "starting") return 0;
+    if (snap.phase === "ticket_showtime" && sale && sale > Date.now()) return 0;
+    return STEP_OF[snap.phase] ?? -1;
+  }
+  function renderStepper() {
+    const step = currentStep();
+    const stepper = $("stepper");
+    stepper.classList.toggle("finished", snap?.status === "success");
+    for (const li of stepper.children) {
+      const index = Number(li.dataset.step);
+      li.classList.toggle("done", step > index);
+      li.classList.toggle("now", step === index);
+    }
+  }
+  function renderCountdown() {
+    const sale = saleTarget();
+    const el = $("countdown");
+    const now = Date.now();
+    if (sale && sale > now) { el.hidden = false; el.textContent = `距開賣 ${formatSpan(sale - now)}`; }
+    else if (sale && isRunning() && now - sale < 6 * 3600 * 1000) { el.hidden = false; el.textContent = `已開賣 ${formatSpan(now - sale)}`; }
+    else el.hidden = true;
+  }
+  function render() {
+    const job = currentJob();
+    const running = isRunning();
+    const open = chromeOpen();
+    const port = job?.debug_port ?? $("attach_debug_port").value;
+
+    // 標題列
+    $("task-name").textContent = job?.name || (jobId === "default" ? "主要任務" : "任務");
+    document.title = `${alertFor ? "【注意】" : ""}${job?.name || "威秀搶票"} · 威秀搶票`;
+    $("btn-rename").hidden = jobId === "default";
+    $("chrome-chip").textContent = `Chrome ${port}`;
+    $("chrome-chip").classList.toggle("on", open);
+    $("chrome-chip").title = open ? "Chrome 已開啟" : "Chrome 還沒開啟";
+
+    const blocked = isBlocked(snap);
+    const status = snap?.status || "idle";
+    $("status-dot").className = `status-dot ${running ? (status === "stopping" ? "stopping" : "running") : blocked ? "blocked" : status}`;
+    $("status-text").textContent = blocked ? "被威秀擋下" : STATUS_LABEL[status] || status;
+    let phase;
+    if (running) phase = PHASE_LABEL[snap.phase] || "執行中";
+    else if (status === "success") phase = "座位已保留，請到 Chrome 登入並付款";
+    else if (blocked) phase = `原因：${snap.blocked_reason}。手動處理後再重新開始`;
+    else if (status === "error") phase = "流程結束但沒有搶到，看紀錄了解原因";
+    else if (status === "stopped") phase = "已停止，可以重新開始";
+    else phase = open ? "設定好後按「開始接手」" : "先開啟 Chrome 並登入威秀";
+    $("phase-text").textContent = phase;
+    const logs = Array.isArray(snap?.logs) ? snap.logs : [];
+    const last = logs.length ? String(logs[logs.length - 1]) : "";
+    $("last-log").textContent = last; $("last-log").title = last;
+    renderStepper(); renderCountdown();
+
+    // 主按鈕
+    const primary = $("btn-primary");
+    if (running) {
+      primary.textContent = status === "stopping" ? "停止中…" : "停止";
+      primary.className = "btn danger";
+      primary.disabled = status === "stopping" || busy || !connected;
+    } else if (status === "success" && open) {
+      primary.textContent = "到 Chrome 付款";
+      primary.className = "btn primary";
+      primary.disabled = !connected;
+    } else if (!open) {
+      primary.textContent = "開啟 Chrome";
+      primary.className = "btn primary";
+      primary.disabled = busy || !connected;
+    } else {
+      primary.textContent = "開始接手";
+      primary.className = "btn primary";
+      primary.disabled = busy || !connected || !settingsReady;
+    }
+    $("btn-jump").disabled = !open || !connected;
+
+    // Chrome 提示
+    $("chrome-callout").classList.toggle("ready", open);
+    $("chrome-callout-title").textContent = open ? `Chrome 已開啟（${port}）` : `Chrome 還沒開啟（${port}）`;
+    $("chrome-callout-text").textContent = open
+      ? "在 Chrome 登入威秀、打開要搶的電影場次頁，再按「抓場次」。"
+      : "按「開啟 Chrome」，在新視窗登入威秀並打開要搶的電影場次頁。";
+    $("btn-launch").disabled = busy || running || !connected;
+
+    // 表單鎖定
+    const locked = running || busy || !connected || !settingsReady;
+    $("settings").disabled = locked;
+    $("settings-advanced").disabled = locked;
+    $("attach_debug_port").disabled = locked || jobId !== "default";
+    $("btn-fetch-showtimes").disabled = locked || !open;
+    $("legacy-block").hidden = jobId !== "default";
+    $("danger-zone").hidden = jobId === "default";
+    $("btn-delete-job").disabled = running || busy;
+    const hasCase = Boolean($("saved_case").value);
+    $("saved_case").disabled = locked;
+    $("btn-case-apply").disabled = locked || !hasCase;
+    $("btn-case-apply-start").disabled = locked || !hasCase || !open;
+    $("btn-case-delete").disabled = busy || !hasCase;
+    $("btn-case-save").disabled = busy || !settingsReady;
+    $("btn-new-job").disabled = busy;
+
+    // 執行資訊
+    const started = snap?.started_at ? new Date(snap.started_at * 1000) : null;
+    $("run-meta").textContent = snap?.run_id ? `執行編號 ${snap.run_id.slice(0, 8)}${started ? ` · ${pad(started.getHours())}:${pad(started.getMinutes())} 開始` : ""}` : "";
+  }
+  async function pollStatus() {
+    const job = jobId;
+    try {
+      const data = await api("/api/status", "GET", undefined, job);
+      if (job !== jobId) return;
+      snap = data; connected = true;
+      $("offline").hidden = true;
+      renderLogs(Array.isArray(data.logs) ? data.logs : []);
+      renderDiscordPill(data);
+    } catch (error) {
+      if (job !== jobId) return;
+      connected = false;
+      $("offline").hidden = false;
+      $("offline").textContent = `控制台連線中斷（${error.message}），正在重新連線…`;
+    }
+    render();
+  }
+
+  // ---------- Discord ----------
+  let discordSnapshot = {};
+  function renderDiscordPill(data) {
+    discordSnapshot = data;
+    const enabled = data.discord_enabled !== false, configured = Boolean(data.discord_configured);
+    $("discord-dot").className = `dot ${enabled && configured ? "on" : "off"}`;
+    $("discord-pill-text").textContent = !configured ? "Discord 未設定" : enabled ? `Discord 通知開啟${data.discord_mention_configured ? " · 會 @ 你" : ""}` : "Discord 通知關閉";
+  }
+  async function openDiscord() {
+    const s = discordSnapshot;
+    $("discord-status").textContent = `${s.discord_configured ? "Webhook 已設定" : "還沒設定 Webhook"} · ${s.discord_enabled === false ? "通知已關閉" : "通知已開啟"}`;
+    $("discord-preferences-status").textContent = "";
     try {
       const data = await api("/api/notifications/discord/preferences");
       $("discord_enabled").checked = data.enabled !== false;
       $("discord_mention_user_id").value = data.mention_user_id || "";
-      $("discord-preferences").disabled = false;
-      feedback.textContent = "通知偏好已載入；修改後請按儲存。";
-    } catch(error) { feedback.textContent = `無法讀取通知偏好：${error.message}。請重新整理控制台後再試。`; return; }
-    for (const id of ["discord_enabled", "discord_mention_user_id"]) $(id).addEventListener("input", () => { feedback.textContent = "通知偏好尚未儲存。"; });
-    $("btn-discord-preferences").addEventListener("click", async () => {
-      const panel = $("discord-preferences"); panel.disabled = true;
-      try {
-        const enabled = $("discord_enabled").checked;
-        await api("/api/notifications/discord/preferences", "POST", {enabled, mention_user_id:$("discord_mention_user_id").value.trim()});
-        feedback.textContent = enabled ? "通知設定已儲存，套用到所有任務；未傳送測試通知。" : "通知已停用，所有任務都不會傳送測試或成功通知。";
-        await poll();
-      } catch(error) { feedback.textContent = `儲存失敗：${error.message}`; }
-      finally { panel.disabled = false; }
-    });
+    } catch (error) { $("discord-preferences-status").textContent = `讀不到設定：${error.message}`; }
+    $("dlg-discord").showModal();
   }
-  async function init() {
-    const legacyDetails = $("btn-run")?.closest("details");
-    if (legacyDetails) legacyDetails.hidden = jobId !== "default";
-    const now = new Date(); $("sale_time_date").value = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;
-    buttons();
-    try { const data = await api("/api/settings"); for (const key of settingKeys) if (Object.hasOwn(data.settings || {}, key)) { if (key === "sale_time_enabled") $(key).checked = data.settings[key] === true; else $(key).value = String(data.settings[key] ?? ""); } rememberedShowtime = $("selected_showtime_value").value; $("selected_showtime_value").value = ""; if (rememberedShowtime) $("showtime-hint").textContent = `上次選擇：${rememberedShowtime}。請重新抓場次以確認。`; $("settings-status").textContent = "設定已載入，修改後自動儲存。"; }
-    catch(error) { $("settings-status").textContent = `無法讀取設定，使用畫面預設值：${error.message}`; }
-    settingsReady = true;
-    if (jobId !== "default" && assignedPort !== null) $("attach_debug_port").value = String(assignedPort);
-    if (multiJobUI) $("btn-new-job").addEventListener("click", async () => {
-      if (creatingJob || pendingAction) return;
-      creatingJob = true; buttons();
-      try { await saveSettings(); const job = await api("/api/jobs", "POST", {}); if (!job.id) throw new Error("伺服器未回傳新任務編號"); location.assign(`/?job=${encodeURIComponent(job.id)}`); }
-      catch(error) { message(`新增任務失敗：${error.message}`, true); creatingJob = false; buttons(); }
-    });
-    settingKeys.filter(key => key !== "selected_showtime_value").forEach(key => $(key).addEventListener("change", () => {
-      if (["attach_debug_port", "attach_page_url_substring"].includes(key)) {
-        $("selected_showtime_option_id").replaceChildren(new Option("瀏覽器設定已變更，請重新抓場次", ""));
-        $("selected_showtime_value").value = "";
-      }
-      buttons(); scheduleSave();
+  async function saveDiscordPreferences() {
+    const enabled = $("discord_enabled").checked;
+    await api("/api/notifications/discord/preferences", "POST", {enabled, mention_user_id: $("discord_mention_user_id").value.trim()});
+    $("discord-preferences-status").textContent = "已儲存";
+    await pollStatus();
+  }
+  async function saveWebhook() {
+    const result = await api("/api/notifications/discord", "POST", {webhook_url: $("discord_webhook_url").value.trim()});
+    $("discord_webhook_url").value = "";
+    $("discord-preferences-status").textContent = result.test_sent ? "已儲存並送出測試通知" : "已儲存";
+    await pollStatus();
+  }
+
+  // ---------- 初始化 ----------
+  function buildControls() {
+    const seg = $("ticket-count-seg");
+    for (let n = 1; n <= 6; n += 1) {
+      const button = document.createElement("button");
+      button.type = "button"; button.textContent = String(n); button.dataset.value = String(n);
+      button.setAttribute("role", "radio"); button.setAttribute("aria-label", `${n} 張`);
+      button.addEventListener("click", () => { setTicketCount(String(n)); scheduleSave(); });
+      seg.append(button);
+    }
+    setTicketCount(ticketCount);
+    for (const button of $("seat-seg").children) {
+      button.setAttribute("role", "radio");
+      button.addEventListener("click", () => { $("seat_preference").value = button.dataset.seat; syncSeatSeg(); scheduleSave(); });
+    }
+    const today = new Date();
+    $("sale_time_date").value = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+    syncSaleFields();
+  }
+  function bind() {
+    for (const key of FORM_KEYS) {
+      const el = $(key);
+      el.addEventListener("input", scheduleSave);
+      el.addEventListener("change", scheduleSave);
+    }
+    $("sale_time_enabled").addEventListener("change", () => { syncSaleFields(); render(); });
+    $("sale_time_date").addEventListener("change", render);
+    $("sale_time_time").addEventListener("change", render);
+    for (const key of ["attach_debug_port", "attach_page_url_substring"]) {
+      $(key).addEventListener("change", () => { setRememberedShowtime(""); $("showtime-hint").textContent = "Chrome 設定改了，請重新抓場次。"; });
+    }
+    $("showtime").addEventListener("change", scheduleSave);
+    $("saved_case").addEventListener("change", render);
+
+    $("btn-primary").addEventListener("click", () => act(async () => {
+      if (isRunning()) await stop();
+      else if (snap?.status === "success" && chromeOpen()) await jumpTo();
+      else if (!chromeOpen()) await launchChrome();
+      else await start();
     }));
-    settingKeys.filter(key => key !== "selected_showtime_value").forEach(key => $(key).addEventListener("input", scheduleSave));
-    $("selected_showtime_option_id").addEventListener("change", () => { syncSelection(); scheduleSave(); });
-    $("btn-refresh-showtimes").addEventListener("click", () => action(async () => { const data = await api("/api/takeover/showtimes", "POST", {debug_port:$("attach_debug_port").value,page_url_substring:$("attach_page_url_substring").value.trim()}); renderShowtimes(Array.isArray(data.showtimes) ? data.showtimes : []); }));
-    $("btn-launch-handoff").addEventListener("click", () => action(async () => { const result = await api("/api/launch-handoff-browser", "POST", {attach_debug_port:$("attach_debug_port").value}); message(result.message || "Chrome 已開啟，請登入並選擇場次頁。"); }));
-    $("btn-case-save").addEventListener("click", () => action(saveCase));
-    $("btn-case-apply").addEventListener("click", () => action(async () => { applyCase(); }));
-    $("btn-case-apply-start").addEventListener("click", async () => { try { applyCase(); } catch(error) { message(error.message, true); return; } await start("takeover", true); });
-    $("btn-case-delete").addEventListener("click", () => action(async () => {
-      const item = savedCases.find(entry => entry.id === $("saved_case").value);
-      if (!item) throw new Error("請先選擇要刪除的案件。");
-      if (!confirm(`刪除案件「${item.name}」？`)) return;
+    $("btn-launch").addEventListener("click", () => act(launchChrome));
+    $("btn-jump").addEventListener("click", () => jumpTo());
+    $("btn-fetch-showtimes").addEventListener("click", () => act(fetchShowtimes));
+    $("btn-case-save").addEventListener("click", () => act(saveCase));
+    $("btn-case-apply").addEventListener("click", () => act(async () => { const item = applyCase(); toast(`已套用：${item.name}`); }));
+    $("btn-case-apply-start").addEventListener("click", () => act(async () => { applyCase(); await start(); }));
+    $("btn-case-delete").addEventListener("click", () => act(async () => {
+      const item = cases.find((entry) => entry.id === $("saved_case").value);
+      if (!item || !confirm(`刪除案件「${item.name}」？`)) return;
       await api(`/api/cases/${encodeURIComponent(item.id)}`, "DELETE");
-      savedCases = savedCases.filter(entry => entry.id !== item.id);
+      cases = cases.filter((entry) => entry.id !== item.id);
       renderCases();
-      $("case-hint").textContent = `已刪除案件：${item.name}`;
+      toast("已刪除案件");
     }));
-    loadCases();
-    $("btn-takeover").addEventListener("click", () => start("takeover", true)); $("btn-run").addEventListener("click", () => start("run", false)); $("btn-watch").addEventListener("click", () => start("watch", false));
-    const stopRun = () => action(async () => { await api("/api/stop", "POST"); message("已要求停止，正在等候流程清理。"); await poll(); });
-    $("btn-stop").addEventListener("click", stopRun);
-    $("btn-stop-quick").addEventListener("click", stopRun);
-    $("btn-focus-browser").addEventListener("click", () => focusBrowser());
-    $("btn-focus-browser-2").addEventListener("click", () => focusBrowser());
-    $("btn-discord").addEventListener("click", async () => { const button = $("btn-discord"); button.disabled = true; try { const result = await api("/api/notifications/discord", "POST", {webhook_url:$("discord_webhook_url").value.trim()}); $("discord_webhook_url").value = ""; message(result.message || "Webhook 已儲存；通知啟用時才會傳送測試通知。"); await poll(); } catch(error) { message(error.message, true); } finally { button.disabled = false; } });
-    initDiscordPreferences();
-    pollLoop();
-    jobsLoop();
+    $("btn-run").addEventListener("click", () => act(() => start("run", false)));
+    $("btn-watch").addEventListener("click", () => act(() => start("watch", false)));
+    $("btn-new-job").addEventListener("click", () => act(newJob));
+    $("btn-rename").addEventListener("click", () => act(renameJob));
+    $("btn-delete-job").addEventListener("click", () => act(deleteJob));
+
+    $("alert-jump").addEventListener("click", () => { if (alertFor) jumpTo(alertFor.id); });
+    $("alert-close").addEventListener("click", clearAlert);
+
+    let important = false;
+    try { important = localStorage.getItem("vieshow.logImportant") === "1"; } catch { /* 無法使用 localStorage */ }
+    $("log-important").checked = important;
+    $("log-box").classList.toggle("important", important);
+    $("log-important").addEventListener("change", () => {
+      const on = $("log-important").checked;
+      $("log-box").classList.toggle("important", on);
+      try { localStorage.setItem("vieshow.logImportant", on ? "1" : "0"); } catch { /* 忽略 */ }
+    });
+    $("btn-copy-log").addEventListener("click", async () => {
+      const text = (snap?.logs || []).join("\n");
+      try { await navigator.clipboard.writeText(text); toast("已複製執行紀錄"); }
+      catch { toast("無法複製，請手動選取紀錄", true); }
+    });
+
+    $("btn-open-discord").addEventListener("click", openDiscord);
+    $("btn-discord-preferences").addEventListener("click", () => saveDiscordPreferences().catch((error) => { $("discord-preferences-status").textContent = error.message; }));
+    $("btn-discord-webhook").addEventListener("click", () => saveWebhook().catch((error) => { $("discord-preferences-status").textContent = error.message; }));
+
+    window.addEventListener("beforeunload", (event) => { if (dirty || savePromise) { event.preventDefault(); event.returnValue = ""; } });
+    window.addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });
   }
-  window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
-  window.addEventListener("beforeunload", event => { if (settingsDirty || savePromise) { event.preventDefault(); event.returnValue = ""; } });
-  init();
+  async function loop(fn, ms) { try { await fn(); } finally { setTimeout(() => loop(fn, ms), ms); } }
+
+  buildControls();
+  bind();
+  render();
+  loadCases();
+  loadSettings();
+  loop(pollStatus, 1000);
+  loop(pollJobs, 2500);
+  setInterval(() => {
+    renderCountdown(); renderStepper();
+    for (const job of jobs) { const el = jobEls.get(job.id); if (el) el.state.textContent = jobStateText(job); }
+  }, 1000);
 })();

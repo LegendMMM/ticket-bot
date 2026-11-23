@@ -44,6 +44,7 @@ class RunController:
             "run_id": "", "logs": deque(maxlen=300), "revision": 0,
             "started_at": None, "finished_at": None,
             "discord_notification_sent": False, "notification_status": "idle",
+            "blocked_reason": "",
         }
 
     def add_log(self, message: str) -> None:
@@ -59,12 +60,22 @@ class RunController:
                 logs[-back] != entry[2] for back, entry in enumerate(reversed(tail), start=1)
             ):
                 tail = []
+            is_state = message.startswith("State: ")
+            match = None
             for back, entry in enumerate(reversed(tail), start=1):
-                if entry[0] == safe:
-                    entry[1] += 1
-                    entry[2] = f"[{stamp}] {safe}（重複 ×{entry[1]}）"
-                    logs[-back] = entry[2]
+                # Ordinary lines never fold across a page change: that would
+                # move their timestamp past the "State:" line after them.
+                # State lines themselves may still fold (page flapping).
+                if back > 1 and not is_state and tail[-back + 1][0].startswith("State: "):
                     break
+                if entry[0] == safe:
+                    match = (back, entry)
+                    break
+            if match is not None:
+                back, entry = match
+                entry[1] += 1
+                entry[2] = f"[{stamp}] {safe}（重複 ×{entry[1]}）"
+                logs[-back] = entry[2]
             else:
                 line = f"[{stamp}] {safe}"
                 logs.append(line)
@@ -93,7 +104,8 @@ class RunController:
             run_id = uuid4().hex
             self.state.update(running=True, mode=spec.mode, status="running", phase="starting",
                               run_id=run_id, started_at=time.time(), finished_at=None,
-                              discord_notification_sent=False, notification_status="idle")
+                              discord_notification_sent=False, notification_status="idle",
+                              blocked_reason="")
             self.state["logs"].clear()
             self._log_tail = []
             self.add_log(f"Starting mode: {spec.mode}")
@@ -145,6 +157,8 @@ class RunController:
             self.state["status"] = "success" if success else "error"
             self.add_log("Finished successfully" if success else "Finished without success")
         blocked_reason = str(getattr(self.bot, "blocked_reason", "") or "")
+        with self.lock:
+            self.state["blocked_reason"] = blocked_reason
         if not success and blocked_reason:
             notify_blocked = getattr(self.notifications, "notify_blocked", None)
             if notify_blocked is not None and getattr(self.notifications, "enabled", True) and self.notifications.webhook:

@@ -1,6 +1,7 @@
 """Persistent task identities with independent controllers and browser profiles."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -56,11 +57,40 @@ class JobRegistry:
             identity = uuid4().hex
             job = Job(identity, name.strip()[:60] or f"搶票任務 {len(self.jobs) + 1}", port,
                       self.factory(), SettingsStore(self.root / identity / "settings.json"))
-            entries = [dict(id=j.id, name=j.name, debug_port=j.debug_port)
-                       for j in [*self.jobs.values(), job] if j.id != "default"]
-            atomic_write(self.root / "jobs.json", json.dumps(entries, ensure_ascii=False, indent=2))
+            self._persist([*self.jobs.values(), job])
             self.jobs[identity] = job
             return job
+
+    def _persist(self, jobs) -> None:
+        entries = [dict(id=j.id, name=j.name, debug_port=j.debug_port) for j in jobs if j.id != "default"]
+        atomic_write(self.root / "jobs.json", json.dumps(entries, ensure_ascii=False, indent=2))
+
+    def rename(self, identity: str, name: str) -> Job:
+        with self.lock:
+            job = self.get(identity)
+            if job.id == "default":
+                raise ValueError("主要任務不能改名")
+            clean = str(name or "").strip()[:60]
+            if not clean:
+                raise ValueError("請輸入任務名稱")
+            previous, job.name = job.name, clean
+            try:
+                self._persist(self.jobs.values())
+            except OSError:
+                job.name = previous
+                raise
+            return job
+
+    def remove(self, identity: str) -> None:
+        """Forget a stopped task. Its Chrome profile folder is kept on disk."""
+        with self.lock:
+            job = self.get(identity)
+            if job.id == "default":
+                raise ValueError("主要任務不能刪除")
+            if job.controller.snapshot()["running"]:
+                raise ValueError("任務執行中，請先停止再刪除")
+            self._persist([j for j in self.jobs.values() if j.id != identity])
+            del self.jobs[identity]
 
     def browser_port(self, job: Job) -> int:
         """The Chrome debugging port this task drives right now."""
@@ -71,18 +101,41 @@ class JobRegistry:
         except (TypeError, ValueError):
             return job.debug_port
 
+    @staticmethod
+    def _summary(job: Job) -> dict:
+        """What the task is set to buy, so several tasks can be told apart."""
+        try:
+            values = job.settings.read()
+        except (OSError, ValueError):
+            values = {}
+        scheduled = values.get("sale_time_enabled") is True
+        date, clock = str(values.get("sale_time_date") or ""), str(values.get("sale_time_time") or "")
+        return dict(showtime=str(values.get("selected_showtime_value") or ""),
+                    ticket_count=str(values.get("ticket_count") or ""),
+                    ticket_type=str(values.get("ticket_type") or ""),
+                    sale_at=f"{date} {clock}" if scheduled and date and clock else "")
+
     def snapshots(self) -> list[dict]:
         with self.lock:
+            jobs = list(self.jobs.values())
+            ports = {j.id: self.browser_port(j) for j in jobs}
+        # Probe every task's Chrome port at once so N tasks cost one timeout.
+        unique = sorted(set(ports.values()))
+        with ThreadPoolExecutor(max_workers=max(1, len(unique))) as pool:
+            open_by_port = dict(zip(unique, pool.map(lambda port: bool(self.port_open(port)), unique)))
+        with self.lock:
             items = []
-            for j in self.jobs.values():
+            for j in jobs:
                 snap = j.controller.snapshot()
-                port = self.browser_port(j)
+                port = ports[j.id]
                 logs = snap.get("logs") or []
                 items.append(dict(id=j.id, name=j.name, debug_port=port,
                                   status=snap["status"], running=snap["running"],
                                   phase=snap.get("phase", "idle"),
                                   last_log=str(logs[-1]) if logs else "",
-                                  browser_open=bool(self.port_open(port))))
+                                  blocked_reason=str(snap.get("blocked_reason") or ""),
+                                  summary=self._summary(j),
+                                  browser_open=open_by_port[port]))
             return items
 
     def check_port(self, job: Job, port: int) -> None:

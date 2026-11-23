@@ -13,8 +13,10 @@ import time
 logger = logging.getLogger(__name__)
 
 def _is_local_port_open(port: int) -> bool:
+    # A listening localhost port accepts in well under a millisecond; Windows
+    # takes ~0.5-1s to refuse a closed one, so keep the wait short.
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+        with socket.create_connection(("127.0.0.1", port), timeout=0.25):
             return True
     except OSError:
         return False

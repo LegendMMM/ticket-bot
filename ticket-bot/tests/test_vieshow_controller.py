@@ -243,3 +243,40 @@ def test_log_folding_never_overwrites_foreign_entries(notifications):
     controller.add_log("retry")
     assert controller.snapshot()["logs"][1] == "external line"
     assert len(controller.snapshot()["logs"]) == 3
+
+
+def test_blocked_reason_is_exposed_and_reset_on_start(notifications):
+    class BlockedBot:
+        blocked_reason = "Akamai Access Denied (403)"
+
+        def set_status_callback(self, callback):
+            pass
+
+        async def run(self):
+            return False
+
+    controller = RunController(notifications, bot_factory=lambda spec: BlockedBot(), thread_factory=DeferredThread)
+    asyncio.run(controller._execute(spec()))
+    assert controller.snapshot()["blocked_reason"] == "Akamai Access Denied (403)"
+    controller.start(spec())
+    assert controller.snapshot()["blocked_reason"] == ""
+
+
+def test_log_folding_does_not_cross_a_page_change(notifications):
+    controller = RunController(notifications, thread_factory=DeferredThread)
+    controller.add_log("Clicked primary continue button.")
+    controller.add_log("State: seat_selection")
+    controller.add_log("Clicked primary continue button.")
+    logs = controller.snapshot()["logs"]
+    assert [line.split("] ", 1)[1] for line in logs] == [
+        "Clicked primary continue button.", "State: seat_selection", "Clicked primary continue button."]
+
+
+def test_flapping_page_states_still_fold(notifications):
+    controller = RunController(notifications, thread_factory=DeferredThread)
+    for _ in range(20):
+        controller.add_log("State: unknown")
+        controller.add_log("State: seat_selection")
+    logs = controller.snapshot()["logs"]
+    assert len(logs) == 2 and all(line.endswith("（重複 ×20）") for line in logs)
+    assert controller.snapshot()["phase"] == "seat_selection"

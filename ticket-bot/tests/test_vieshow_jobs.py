@@ -168,3 +168,44 @@ def test_focus_target_raises_window_and_keeps_maximized(monkeypatch):
     states = [p["bounds"]["windowState"] for m, *rest in sent if m == "Browser.setWindowBounds" for p in rest]
     assert states == ["minimized", "maximized"]
     assert ("Page.bringToFront", {}) in sent and sent[-1] == ("close",)
+
+
+def test_rename_and_remove_task_persist(app):
+    client = app.test_client()
+    job = client.post("/api/jobs", json={}).get_json()
+    renamed = client.patch(f"/api/jobs/{job['id']}", json={"name": "  IMAX 首映  "}).get_json()
+    assert renamed["name"] == "IMAX 首映"
+    restored = app_module.create_app(app.config["TICKET_BOT_CONFIG_PATH"]).test_client()
+    assert {j["name"] for j in restored.get("/api/jobs").get_json()["jobs"]} == {"主要任務", "IMAX 首映"}
+    assert client.delete(f"/api/jobs/{job['id']}").get_json() == {"deleted": job["id"]}
+    assert [j["id"] for j in client.get("/api/jobs").get_json()["jobs"]] == ["default"]
+    restored = app_module.create_app(app.config["TICKET_BOT_CONFIG_PATH"]).test_client()
+    assert [j["id"] for j in restored.get("/api/jobs").get_json()["jobs"]] == ["default"]
+
+
+def test_default_task_cannot_be_renamed_or_removed(app):
+    client = app.test_client()
+    assert client.patch("/api/jobs/default", json={"name": "x"}).status_code == 400
+    assert client.delete("/api/jobs/default").status_code == 400
+    job = client.post("/api/jobs", json={}).get_json()
+    assert client.patch(f"/api/jobs/{job['id']}", json={"name": "   "}).status_code == 400
+
+
+def test_running_task_cannot_be_removed(app):
+    client = app.test_client()
+    job = client.post("/api/jobs", json={}).get_json()
+    registry = app.extensions["vieshow_jobs"]
+    registry.get(job["id"]).controller.state["running"] = True
+    response = client.delete(f"/api/jobs/{job['id']}")
+    assert response.status_code == 400 and "執行中" in response.get_json()["error"]
+
+
+def test_job_summary_describes_what_the_task_buys(app):
+    client = app.test_client()
+    client.put("/api/settings", json={"settings": {
+        "selected_showtime_value": "15:50", "ticket_count": "4", "ticket_type": "full",
+        "sale_time_enabled": True, "sale_time_date": "2026-12-01", "sale_time_time": "12:00"}})
+    default = client.get("/api/jobs").get_json()["jobs"][0]
+    assert default["summary"] == {"showtime": "15:50", "ticket_count": "4", "ticket_type": "full", "sale_at": "2026-12-01 12:00"}
+    client.put("/api/settings", json={"settings": {"sale_time_enabled": False}})
+    assert client.get("/api/jobs").get_json()["jobs"][0]["summary"]["sale_at"] == ""

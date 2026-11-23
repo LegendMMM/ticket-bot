@@ -1,32 +1,207 @@
 <!DOCTYPE html>
 <html lang="zh-TW">
 <head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>威秀接手控制台</title>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>威秀搶票</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='console.css') }}">
 <script defer src="{{ url_for('static', filename='console.js') }}"></script>
 </head>
-<body><main class="wrap">
-<header><div class="eyebrow">VIESHOW · CONTROL ROOM</div><h1>威秀搶票控制台</h1><p>開啟瀏覽器、選定場次，再交給系統接手。滿座持續重整；到達訂單確認頁後通知你。</p></header>
-<section class="card jobs-panel" aria-label="多開任務"><div class="jobs-heading"><div><h2>搶票任務</h2><p class="hint">每個任務使用獨立 Chrome、設定與紀錄，需各自登入。切換任務不會停止正在執行的流程。</p></div><button type="button" class="secondary" id="btn-new-job">＋ 新增任務</button></div><nav id="jobs-list" class="jobs-list" aria-label="切換搶票任務"><span class="hint">正在讀取任務…</span></nav><div id="jobs-feedback" class="hint" role="status"></div><div id="current-job" class="hint"></div></section>
-<div class="quickbar" id="quickbar" aria-label="目前任務狀態"><span class="dot" id="qb-dot"></span><div class="qb-main"><strong id="qb-title">主要任務</strong><span id="qb-phase">待命</span></div><div class="qb-last" id="qb-last" title=""></div><div class="qb-actions"><button type="button" class="secondary" id="btn-focus-browser" title="把這個任務的 Chrome 視窗與訂票分頁叫到最前面">跳到 Chrome</button><button type="button" class="danger" id="btn-stop-quick" disabled>停止</button></div></div>
-<div id="connection" class="banner" role="status">正在連線控制台…</div><div id="feedback" class="banner" role="status" hidden></div>
-<div class="grid"><section class="card" aria-label="搶票設定"><fieldset id="run-settings">
-<h2><span class="num">1</span> 準備瀏覽器</h2><p class="hint">先登入威秀並完成驗證，停在場次選擇頁。</p>
-<div class="row"><div class="field"><label for="attach_debug_port">Chrome 連接埠</label><input id="attach_debug_port" type="number" min="1024" max="65535" value="9222"></div><div class="field"><label for="attach_page_url_substring">分頁網址關鍵字</label><input id="attach_page_url_substring" value="vscinemas.com.tw"></div></div>
-<div class="actions"><button type="button" class="secondary" id="btn-launch-handoff">開啟 Chrome</button><button type="button" class="secondary" id="btn-focus-browser-2">跳到這個任務的 Chrome</button></div><hr>
-<h2><span class="num">2</span> 選擇場次與票券</h2>
-<div class="field"><label for="selected_showtime_option_id">目標場次</label><div class="inline"><select id="selected_showtime_option_id"><option value="">尚未抓取場次</option></select><button type="button" class="secondary" id="btn-refresh-showtimes">重新抓場次</button></div><input id="selected_showtime_value" type="hidden"><div id="showtime-hint" class="hint">在場次頁請先按「重新抓場次」；若已進入票種或座位頁，可直接開始接手目前頁面。</div></div>
-<div class="field"><label for="saved_case">已存案件</label><div class="inline"><select id="saved_case"><option value="">尚無已存案件</option></select><button type="button" class="secondary" id="btn-case-apply">套用</button><button type="button" class="secondary" id="btn-case-delete">刪除</button></div><div class="actions"><button type="button" class="secondary" id="btn-case-save">儲存目前案件</button><button type="button" class="secondary" id="btn-case-apply-start">套用並開始接手</button></div><div id="case-hint" class="hint">儲存目前的場次、票數、票種、座位偏好與開賣時間；重試時直接套用，不用重新抓場次。</div></div>
-<div class="row"><div class="field"><label for="ticket_count">票數</label><select id="ticket_count"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></div><div class="field"><label for="ticket_type">票種</label><select id="ticket_type"><option value="full">全票</option><option value="student">學生票</option><option value="ishow">iShow 會員票</option><option value="senior">敬老票</option><option value="love">愛心票</option></select></div></div>
-<div class="row"><div class="field"><label for="seat_preference">座位偏好</label><input id="seat_preference" value="center" placeholder="center / front / back / F12,F13"></div><div class="field"><label for="watch_interval">傳統監看間隔（秒）</label><input id="watch_interval" type="number" min="1" step="0.5" value="5"></div></div><hr>
-<h2><span class="num">3</span> 設定接手時間</h2><label class="check"><input id="sale_time_enabled" type="checkbox">等待指定開賣時間</label><div class="hint">不勾選：不排程，按下開始後立即接手。排程模式會等待開賣並重整場次頁。</div>
-<div class="row"><div class="field"><label for="sale_time_date">開賣日期</label><input id="sale_time_date" type="date"></div><div class="field"><label for="sale_time_time">開賣時間（本機時間）</label><input id="sale_time_time" type="time" value="11:00"></div></div><input id="sale_time" type="hidden">
-<details><summary>登入資訊（選填）</summary><p class="hint">僅用於這次接手，不會儲存在設定中。驗證碼仍需在瀏覽器完成。</p><div class="field"><label for="ishow_email">iShow 帳號</label><input id="ishow_email" type="email" autocomplete="off"></div><div class="field"><label for="ishow_password">iShow 密碼</label><input id="ishow_password" type="password" autocomplete="off"></div></details>
-<details><summary>傳統執行／持續監看</summary><p class="hint">保留原有 run / watch 流程，使用以下條件尋找場次。</p><div class="field"><label for="theater_code">影城</label><select id="theater_code"><option value="">請選擇影城</option>{% for code, name in theaters.items() %}<option value="{{ code }}">{{ code }} - {{ name }}</option>{% endfor %}</select></div><div class="field"><label for="theater_keyword">影城關鍵字</label><input id="theater_keyword"></div><div class="field"><label for="movie_keyword">電影關鍵字</label><input id="movie_keyword"></div><div class="field"><label for="showtime_keyword">場次關鍵字</label><input id="showtime_keyword" placeholder="19:30 / IMAX"></div><div class="actions"><button type="button" class="secondary" id="btn-run">傳統直接執行</button><button type="button" class="secondary" id="btn-watch">傳統持續監看</button></div></details>
-</fieldset><div class="actions main-actions"><button type="button" class="primary" id="btn-takeover">開始接手</button><button type="button" class="danger" id="btn-stop" disabled>停止</button></div><div id="settings-status" class="hint" role="status">正在讀取已儲存設定…</div></section>
-<aside class="monitor"><section class="card"><h2>執行狀態</h2><div class="status"><span class="dot" id="status-dot"></span><div><strong id="status-text">待命</strong><div id="status-meta" class="hint">等待啟動</div></div><span id="status-mode" class="badge">待命</span></div><div id="run-id" class="hint"></div><div class="logs" id="log-box" tabindex="0" aria-label="執行紀錄"><div class="log">等待執行紀錄…</div></div></section>
-<section class="card"><h2>Discord 通知（所有任務共用）</h2><p class="hint">到達訂單確認頁後發送通知；通知不代表已付款。通知設定會套用到所有任務。</p><div id="discord-status" class="hint" role="status">正在讀取通知設定…</div>
-<fieldset id="discord-preferences" disabled><label class="check"><input id="discord_enabled" type="checkbox" checked>啟用 Discord 通知</label><p class="hint">停用後不會傳送測試或搶票成功通知，已儲存的 Webhook 仍會保留。</p><div class="field"><label for="discord_mention_user_id">通知時 @ 提及的使用者 ID（選填）</label><input id="discord_mention_user_id" type="text" inputmode="numeric" autocomplete="off" placeholder="貼上 Discord 使用者 ID"><div class="hint">Discord 設定 → 進階 → 開啟開發者模式，再對自己的頭像按右鍵 → 複製使用者 ID。留空則不 @ 提及。</div></div><button type="button" class="secondary" id="btn-discord-preferences">儲存通知設定</button></fieldset><div id="discord-preferences-status" class="hint" role="status">正在讀取通知偏好…</div><hr>
-<div class="field"><label for="discord_webhook_url">Webhook URL</label><input id="discord_webhook_url" type="password" autocomplete="off" placeholder="輸入新的 Webhook URL"></div><button type="button" class="secondary" id="btn-discord">儲存並傳送測試通知</button></section></aside>
-</div></main></body></html>
+<body>
+<div class="app">
+
+  <!-- 任務清單 -->
+  <aside class="rail" aria-label="搶票任務">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div><strong>威秀搶票</strong><span>接手控制台</span></div>
+    </div>
+    <div class="rail-head">
+      <span>任務</span>
+      <button type="button" class="btn ghost sm" id="btn-new-job" title="新增一個使用獨立 Chrome 的任務">＋ 新增</button>
+    </div>
+    <ul class="task-list" id="task-list"><li class="muted pad">讀取任務中…</li></ul>
+    <div class="rail-foot">
+      <button type="button" class="discord-pill" id="btn-open-discord" title="Discord 通知設定">
+        <span class="dot" id="discord-dot"></span><span id="discord-pill-text">Discord 通知</span>
+      </button>
+    </div>
+  </aside>
+
+  <main class="stage">
+    <div class="alert" id="alert" role="alert" hidden>
+      <div class="alert-body"><strong id="alert-title"></strong><span id="alert-text"></span></div>
+      <div class="alert-actions">
+        <button type="button" class="btn" id="alert-jump">跳到 Chrome</button>
+        <button type="button" class="btn ghost" id="alert-close" aria-label="關閉提醒">知道了</button>
+      </div>
+    </div>
+    <div class="toast" id="toast" role="status" hidden></div>
+    <div class="offline" id="offline" role="status" hidden>控制台連線中斷，正在重新連線…</div>
+
+    <!-- 目前任務：固定在頂端 -->
+    <header class="task-head" id="task-head">
+      <div class="head-row">
+        <div class="head-title">
+          <span class="status-dot" id="status-dot"></span>
+          <h1 id="task-name">主要任務</h1>
+          <button type="button" class="icon-btn" id="btn-rename" title="改名" hidden>✎</button>
+          <span class="chip" id="chrome-chip">Chrome 9222</span>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn" id="btn-jump" title="把這個任務的 Chrome 視窗與訂票分頁叫到最前面">跳到 Chrome</button>
+          <button type="button" class="btn primary" id="btn-primary">開始接手</button>
+        </div>
+      </div>
+      <div class="head-status">
+        <span class="status-text" id="status-text">待命</span>
+        <span class="sep">·</span>
+        <span id="phase-text">設定好後按「開始接手」</span>
+        <span class="countdown" id="countdown" hidden></span>
+      </div>
+      <ol class="stepper" id="stepper" aria-label="搶票進度">
+        <li data-step="0">等開賣</li><li data-step="1">場次</li><li data-step="2">訂票規定</li><li data-step="3">票種</li><li data-step="4">選位</li><li data-step="5">付款頁</li>
+      </ol>
+      <div class="last-log" id="last-log" title=""></div>
+    </header>
+
+    <div class="cols">
+      <!-- 設定 -->
+      <section class="panel" aria-label="搶票設定">
+        <div class="panel-h">
+          <h2>搶票設定</h2>
+          <span class="muted sm" id="save-state">讀取設定中…</span>
+        </div>
+
+        <div class="callout" id="chrome-callout">
+          <div>
+            <strong id="chrome-callout-title">Chrome 還沒開啟</strong>
+            <p id="chrome-callout-text">按「開啟 Chrome」，在新視窗登入威秀並打開要搶的電影場次頁。</p>
+          </div>
+          <button type="button" class="btn" id="btn-launch">開啟 Chrome</button>
+        </div>
+
+        <fieldset id="settings" class="form">
+          <div class="field">
+            <label for="showtime">場次</label>
+            <div class="inline">
+              <select id="showtime"><option value="">接手目前頁面（不指定）</option></select>
+              <button type="button" class="btn" id="btn-fetch-showtimes" title="讀取 Chrome 目前頁面上的場次">抓場次</button>
+            </div>
+            <p class="hint" id="showtime-hint">Chrome 停在電影場次頁時按「抓場次」。已在票種或座位頁可以不指定。</p>
+          </div>
+
+          <div class="grid2">
+            <div class="field">
+              <span class="label" id="count-label">張數</span>
+              <div class="seg" id="ticket-count-seg" role="radiogroup" aria-labelledby="count-label"></div>
+            </div>
+            <div class="field">
+              <label for="ticket_type">票種</label>
+              <select id="ticket_type">
+                <option value="full">全票</option><option value="student">學生票</option><option value="ishow">iShow 會員票</option><option value="senior">敬老票</option><option value="love">愛心票</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="switch"><input type="checkbox" id="sale_time_enabled"><span class="track"></span>等開賣時間再開始</label>
+            <div class="grid2" id="sale-fields">
+              <input type="date" id="sale_time_date" aria-label="開賣日期">
+              <input type="time" id="sale_time_time" value="12:00" aria-label="開賣時間">
+            </div>
+            <p class="hint" id="sale-hint">關閉時，按「開始接手」就立刻開始。</p>
+          </div>
+        </fieldset>
+
+        <div class="cases">
+          <div class="panel-sub">已存案件 <span class="muted sm">存下目前的場次與設定，重試時一鍵套用</span></div>
+          <div class="inline">
+            <select id="saved_case"><option value="">尚無已存案件</option></select>
+            <button type="button" class="btn" id="btn-case-apply">套用</button>
+            <button type="button" class="btn" id="btn-case-apply-start">套用並開始</button>
+          </div>
+          <div class="inline wrap">
+            <button type="button" class="btn ghost sm" id="btn-case-save">＋ 存成案件</button>
+            <button type="button" class="btn ghost sm danger-text" id="btn-case-delete">刪除選取的案件</button>
+          </div>
+        </div>
+
+        <details class="advanced" id="advanced">
+          <summary>進階設定</summary>
+          <fieldset id="settings-advanced" class="form">
+            <div class="grid2">
+              <div class="field"><label for="attach_debug_port">Chrome 連接埠</label><input id="attach_debug_port" type="number" min="1024" max="65535" value="9222"></div>
+              <div class="field"><label for="attach_page_url_substring">接手分頁網址關鍵字</label><input id="attach_page_url_substring" value="vscinemas.com.tw"></div>
+            </div>
+            <div class="field">
+              <span class="label" id="seat-label">備用選位</span>
+              <div class="seg" id="seat-seg" role="radiogroup" aria-labelledby="seat-label">
+                <button type="button" data-seat="center">中間</button><button type="button" data-seat="front">前排</button><button type="button" data-seat="back">後排</button>
+              </div>
+              <input type="hidden" id="seat_preference" value="center">
+              <p class="hint">威秀通常會自動排好座位，機器人直接按繼續。只有自動排的張數不夠時，才照這裡挑連在一起的空位。</p>
+            </div>
+            <div class="sub-h">iShow 登入（選填，只用這一次，不會儲存）</div>
+            <div class="grid2">
+              <div class="field"><label for="ishow_email">帳號</label><input id="ishow_email" type="email" autocomplete="off"></div>
+              <div class="field"><label for="ishow_password">密碼</label><input id="ishow_password" type="password" autocomplete="off"></div>
+            </div>
+            <div id="legacy-block">
+              <div class="sub-h">傳統模式（不接手 Chrome，自己找場次）</div>
+              <div class="grid2">
+                <div class="field"><label for="theater_code">影城</label><select id="theater_code"><option value="">請選擇影城</option>{% for code, name in theaters.items() %}<option value="{{ code }}">{{ code }} - {{ name }}</option>{% endfor %}</select></div>
+                <div class="field"><label for="theater_keyword">影城關鍵字</label><input id="theater_keyword"></div>
+                <div class="field"><label for="movie_keyword">電影關鍵字</label><input id="movie_keyword"></div>
+                <div class="field"><label for="showtime_keyword">場次關鍵字</label><input id="showtime_keyword" placeholder="19:30 / IMAX"></div>
+                <div class="field"><label for="watch_interval">監看間隔（秒）</label><input id="watch_interval" type="number" min="1" step="0.5" value="5"></div>
+              </div>
+              <div class="inline"><button type="button" class="btn" id="btn-run">傳統直接執行</button><button type="button" class="btn" id="btn-watch">傳統持續監看</button></div>
+            </div>
+          </fieldset>
+          <div class="danger-zone" id="danger-zone" hidden>
+            <button type="button" class="btn ghost sm danger-text" id="btn-delete-job">刪除這個任務</button>
+            <span class="muted sm">只移除清單，Chrome 的登入資料會保留。</span>
+          </div>
+        </details>
+      </section>
+
+      <!-- 紀錄 -->
+      <section class="panel log-panel" aria-label="執行紀錄">
+        <div class="panel-h">
+          <h2>執行紀錄</h2>
+          <div class="inline tight">
+            <label class="check sm"><input type="checkbox" id="log-important">只看重點</label>
+            <button type="button" class="btn ghost sm" id="btn-copy-log">複製</button>
+          </div>
+        </div>
+        <div class="logs" id="log-box" tabindex="0" aria-live="off"><div class="log muted">還沒有紀錄。</div></div>
+        <div class="muted sm" id="run-meta"></div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- Discord 設定 -->
+<dialog id="dlg-discord" aria-labelledby="dlg-discord-title">
+  <form method="dialog" class="dialog">
+    <div class="panel-h"><h2 id="dlg-discord-title">Discord 通知</h2><button class="icon-btn" value="close" aria-label="關閉">✕</button></div>
+    <p class="muted sm">所有任務共用。到付款頁或被威秀擋下時會通知你；通知不代表已付款。</p>
+    <p class="sm" id="discord-status">讀取中…</p>
+    <label class="switch"><input type="checkbox" id="discord_enabled" checked><span class="track"></span>啟用通知</label>
+    <div class="field">
+      <label for="discord_mention_user_id">通知時 @ 你（Discord 使用者 ID，選填）</label>
+      <input id="discord_mention_user_id" inputmode="numeric" autocomplete="off" placeholder="例如 123456789012345678">
+      <p class="hint">Discord 設定 → 進階 → 開發者模式，再對自己的頭像按右鍵「複製使用者 ID」。</p>
+    </div>
+    <div class="inline"><button type="button" class="btn" id="btn-discord-preferences">儲存</button><span class="muted sm" id="discord-preferences-status"></span></div>
+    <hr>
+    <div class="field">
+      <label for="discord_webhook_url">更換 Webhook URL</label>
+      <input id="discord_webhook_url" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/…">
+    </div>
+    <div class="inline"><button type="button" class="btn" id="btn-discord-webhook">儲存並送測試通知</button></div>
+  </form>
+</dialog>
+</body>
+</html>

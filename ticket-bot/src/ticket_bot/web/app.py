@@ -135,6 +135,17 @@ def create_app(config_path: str = "config.yaml", *, controller_factory=RunContro
             return jsonify(id=job.id, name=job.name, debug_port=job.debug_port), 201
         return jsonify(jobs=registry.snapshots())
 
+    @app.route("/api/jobs/<job_id>", methods=["PATCH", "DELETE"])
+    def job_detail(job_id):
+        try:
+            if request.method == "DELETE":
+                registry.remove(job_id)
+                return jsonify(deleted=job_id)
+            job = registry.rename(job_id, str(payload().get("name", "")))
+            return jsonify(id=job.id, name=job.name, debug_port=job.debug_port)
+        except OSError:
+            return jsonify(error="無法儲存任務清單"), 500
+
     @app.get("/api/health")
     def health():
         return jsonify(status="ok", architecture="vieshow-modular", version=1)
