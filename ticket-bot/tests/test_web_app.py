@@ -359,7 +359,9 @@ def test_api_launch_handoff_browser_ready(monkeypatch, tmp_path):
     assert payload["status"] == "ready"
 
 
-def test_saved_cases_roundtrip_excludes_debug_port(tmp_path):
+def test_saved_cases_roundtrip_excludes_debug_port(tmp_path, monkeypatch):
+    # Saving a case reads the task's Chrome; never touch a real browser here.
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda port: False)
     config_path = tmp_path / "config.yaml"
     config_path.write_text("{}\n", encoding="utf-8")
     client = web_app.create_app(str(config_path)).test_client()
@@ -389,7 +391,8 @@ def test_saved_cases_roundtrip_excludes_debug_port(tmp_path):
     assert client.delete(f"/api/cases/{case['id']}").status_code == 404
 
 
-def test_saved_case_rejects_nested_values(tmp_path):
+def test_saved_case_rejects_nested_values(tmp_path, monkeypatch):
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda port: False)
     config_path = tmp_path / "config.yaml"
     config_path.write_text("{}\n", encoding="utf-8")
     client = web_app.create_app(str(config_path)).test_client()
