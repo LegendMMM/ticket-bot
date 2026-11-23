@@ -8,18 +8,55 @@ import json
 import logging
 from typing import Any, Callable
 
+from .timing import VieShowTiming
 from ticket_bot.browser.cdp_takeover import CDPError, CDPTakeoverEngine
 from ticket_bot.config import AppConfig, EventConfig, SessionConfig
 
 logger = logging.getLogger(__name__)
 
-SHOWTIME_RETRY_DELAY_SECONDS = 1.0
-PRESALE_REFRESH_INTERVAL_SECONDS = 5.0
+# Defaults kept as module names for older callers; the flow reads self.timing.
+SHOWTIME_RETRY_DELAY_SECONDS = VieShowTiming.showtime_retry
+PRESALE_REFRESH_INTERVAL_SECONDS = VieShowTiming.presale_refresh
 CDP_RECOVERY_DELAY_SECONDS = 1.0
 # After clicking a "continue" button, wait for the URL to change instead of
 # clicking again. VieShow's ticket -> seat navigation takes ~2.5s in practice.
-CONTINUE_RETRY_INTERVAL_SECONDS = 2.0
+CONTINUE_RETRY_INTERVAL_SECONDS = VieShowTiming.continue_max_wait
 SITE_ERROR_BACKOFF_SECONDS = (5.0, 10.0, 20.0, 30.0)
+STATE_LABEL = {
+    "ticket_showtime": "場次", "booking_option": "購票方式", "booking_rules": "訂票規定",
+    "ticket_type": "票種", "seat_selection": "選位", "order_confirm": "付款頁",
+    "login_required": "登入", "site_error": "錯誤頁", "unknown": "判斷中",
+}
+
+# Read-only navigation probe: a beforeunload/pagehide flag plus a per-click
+# token. A different token means a new document already loaded. Native
+# functions are never patched.
+ARM_NAV_PROBE_JS = """
+((token) => {
+  const probe = window.__vsNavProbe || (window.__vsNavProbe = {nav: false, token: ""});
+  if (!probe.hooked) {
+    probe.hooked = true;
+    window.addEventListener("beforeunload", () => { probe.nav = true; });
+    window.addEventListener("pagehide", () => { probe.nav = true; });
+  }
+  probe.nav = false;
+  probe.token = token;
+  return true;
+})
+"""
+READ_NAV_PROBE_JS = """
+(() => {
+  const probe = window.__vsNavProbe;
+  let asyncPostBack = false;
+  try {
+    const prm = window.Sys && Sys.WebForms && Sys.WebForms.PageRequestManager && Sys.WebForms.PageRequestManager.getInstance();
+    asyncPostBack = !!(prm && prm.get_isInAsyncPostBack());
+  } catch (e) {}
+  const jq = window.jQuery && Number(window.jQuery.active || 0) > 0;
+  return {token: probe ? String(probe.token || "") : "", nav: !!(probe && probe.nav),
+          busy: asyncPostBack || !!jq, ready: String(document.readyState || "")};
+})()
+"""
 CONTINUE_MAX_CLICKS_PER_PAGE = 0  # 0 = unlimited (keep retrying until seats appear)
 
 
@@ -413,8 +450,10 @@ async def read_showtime_options(*, cdp_url: str, page_url_substring: str) -> lis
 class VieShowTakeoverV3:
     """Fixed takeover state machine for VieShow booking."""
 
-    def __init__(self, config: AppConfig, event: EventConfig, session: SessionConfig | None = None):
+    def __init__(self, config: AppConfig, event: EventConfig, session: SessionConfig | None = None,
+                 timing: VieShowTiming | None = None):
         self.config = config
+        self.timing = timing or VieShowTiming()
         self.event = event
         self.session = session
         self.cdp = CDPTakeoverEngine(auto_accept_dialogs=True)
@@ -439,6 +478,10 @@ class VieShowTakeoverV3:
         self._continue_exhausted_reported = False
         self._showtime_url = ""
         self._site_error_count = 0
+        self._continue_token = ""
+        self._nav_seq = 0
+        self._state_changed_at: float | None = None
+        self._first_click_at: float | None = None
 
     def set_status_callback(self, callback: Callable[[str], None]) -> None:
         self._status_callback = callback
@@ -626,7 +669,7 @@ class VieShowTakeoverV3:
         now = asyncio.get_running_loop().time()
         if now >= self._next_presale_refresh:
             await self.cdp._send("Page.reload", {"ignoreCache": True})  # noqa: SLF001
-            self._next_presale_refresh = now + PRESALE_REFRESH_INTERVAL_SECONDS
+            self._next_presale_refresh = now + self.timing.presale_refresh
             self._report("等待開賣：已重整場次頁。")
         # The console shows a live countdown, so the log only needs markers:
         # every 5 min when far away, then 1 min, 10 s, and each final second.
@@ -724,7 +767,7 @@ class VieShowTakeoverV3:
         if bool(forced):
             self._report("Checked booking agreement checkbox by JS fallback.")
             return True
-        self._report("Failed to check booking agreement checkbox.")
+        self._report("規定勾選框還沒勾到，稍後重勾（不會先按繼續）。")
         return False
 
     async def _click_primary_continue(self) -> bool:
@@ -742,12 +785,46 @@ class VieShowTakeoverV3:
             return True
         return False
 
-    def _continue_pending(self, url: str) -> bool:
+    async def _arm_navigation_probe(self) -> str:
+        self._nav_seq += 1
+        token = f"vs{self._nav_seq}"
+        try:
+            await self.cdp.evaluate(f"({ARM_NAV_PROBE_JS})({json.dumps(token)})")
+        except Exception:
+            return ""
+        return token
+
+    async def _navigation_state(self, token: str) -> str:
+        """'new' (another document loaded), 'busy' (unloading/postback) or 'idle'."""
+        try:
+            probe = await self.cdp.evaluate(READ_NAV_PROBE_JS)
+        except Exception:
+            return "busy"  # context torn down mid-navigation
+        if not isinstance(probe, dict):
+            return "busy"
+        if token and str(probe.get("token") or "") != token:
+            return "new"
+        if probe.get("nav") or probe.get("busy") or str(probe.get("ready")) == "loading":
+            return "busy"
+        return "idle"
+
+    async def _wait_navigation_start(self, token: str, timeout: float) -> bool:
+        """Return as soon as the page starts leaving (or already left); False on timeout."""
+        deadline = asyncio.get_running_loop().time() + timeout
+        while not self._stop_requested and asyncio.get_running_loop().time() < deadline:
+            if await self._navigation_state(token) != "idle":
+                return True
+            await asyncio.sleep(0.05)
+        return False
+
+    async def _continue_pending(self, url: str, info: dict[str, Any] | None = None) -> bool:
         """True while this page is still reacting to our last continue click.
 
-        A click is only repeated on the same URL after
-        CONTINUE_RETRY_INTERVAL_SECONDS (or right after a no-seat popup). When
-        CONTINUE_MAX_CLICKS_PER_PAGE is non-zero it caps the clicks per page.
+        If the page is unloading, posting back or showing a busy overlay we wait
+        up to ``timing.continue_max_wait``; if nothing is happening the click
+        did not submit anything and may be repeated after
+        ``timing.continue_no_nav``. CONTINUE_MAX_CLICKS_PER_PAGE (non-zero)
+        caps the clicks per page.
         """
         if not url or url != self._continue_url or self._continue_clicks == 0:
             return False
@@ -759,13 +836,24 @@ class VieShowTakeoverV3:
                 )
             return True
         elapsed = asyncio.get_running_loop().time() - self._continue_last_click
-        return elapsed < CONTINUE_RETRY_INTERVAL_SECONDS
+        if elapsed >= self.timing.continue_max_wait:
+            return False
+        if bool((info or {}).get("hasBusyOverlay")):
+            return True
+        nav = await self._navigation_state(self._continue_token)
+        if nav == "new":
+            return False
+        if nav == "busy":
+            return True
+        return elapsed < self.timing.continue_no_nav
 
     async def _click_continue_tracked(self, tries: int = 10, pause: float = 0.06) -> bool:
         """Click the primary continue button once and remember when/where."""
         url = self._current_url
         for _ in range(tries):
+            token = await self._arm_navigation_probe()
             if await self._click_primary_continue():
+                self._continue_token = token
                 if url != self._continue_url:
                     self._continue_url = url
                     self._continue_clicks = 0
@@ -847,7 +935,7 @@ class VieShowTakeoverV3:
         if self._seat_refresh_count == 1 or self._seat_refresh_count % 10 == 0:
             self._report(f"No reservable seats yet; refreshing the seat map (attempt {self._seat_refresh_count}).")
         await self.cdp._send("Page.reload", {"ignoreCache": True})  # noqa: SLF001
-        await asyncio.sleep(SHOWTIME_RETRY_DELAY_SECONDS)
+        await asyncio.sleep(self.timing.seat_refresh)
 
     async def _click_rules_continue(self) -> bool:
         await self.cdp.evaluate("window.scrollTo(0, document.body.scrollHeight); true;")
@@ -968,13 +1056,15 @@ class VieShowTakeoverV3:
             # Bug fix: do not re-click "continue" while the page is navigating.
             # Skip the whole branch so a half-loaded seat map is not mistaken
             # for "no seats" and reloaded mid-submit.
-            if state in {"booking_option", "booking_rules", "ticket_type", "seat_selection"} and self._continue_pending(url):
+            if state in {"booking_option", "booking_rules", "ticket_type", "seat_selection"} and await self._continue_pending(url, info):
                 await asyncio.sleep(0.05)
                 continue
 
             if state != self._last_state:
+                previous = self._last_state
                 self._last_state = state
                 self._report(f"State: {state}")
+                self._report_step_time(previous, state)
 
             if state == "blocked":
                 # Stop instead of reloading: hammering a deny/challenge page
@@ -996,31 +1086,33 @@ class VieShowTakeoverV3:
                 if not await self._wait_for_sale_window():
                     continue
                 if await self._click_no_seat_ok_if_present():
-                    await asyncio.sleep(SHOWTIME_RETRY_DELAY_SECONDS)
+                    await asyncio.sleep(self.timing.showtime_retry)
                     continue
+                token = await self._arm_navigation_probe()
                 if not await self._click_showtime():
                     if self._showtime_url and "movie=" not in url.lower():
                         # Landed on a bare ticket.aspx (e.g. after an error
                         # page): it never lists showtimes, so go back to the movie.
                         self._report("場次頁少了電影參數，回到原本的場次頁。")
                         await self.cdp._send("Page.navigate", {"url": self._showtime_url})  # noqa: SLF001
-                        await asyncio.sleep(SHOWTIME_RETRY_DELAY_SECONDS)
+                        await asyncio.sleep(self.timing.showtime_retry)
                         continue
                     self._report("場次尚未開放，重整頁面後重試。")
                     await self.cdp._send("Page.reload", {"ignoreCache": True})  # noqa: SLF001
-                    await asyncio.sleep(SHOWTIME_RETRY_DELAY_SECONDS)
+                    await asyncio.sleep(self.timing.showtime_retry)
                     continue
+                if self._first_click_at is None:
+                    self._first_click_at = asyncio.get_running_loop().time()
                 await asyncio.sleep(0.02)
                 await self._close_dialog_if_present()
-                await asyncio.sleep(SHOWTIME_RETRY_DELAY_SECONDS)
+                # Move on the moment the page starts leaving instead of a fixed wait.
+                await self._wait_navigation_start(token, self.timing.after_showtime_click)
                 continue
 
             if state == "booking_option":
                 if await self._has_rules_checkbox():
                     self._report("Detected rules controls on booking.aspx, switching to rules step.")
-                    await self._click_rules_agree()
-                    await self._click_rules_continue()
-                    await asyncio.sleep(0.03)
+                    await self._agree_rules_then_continue()
                     continue
 
                 clicked = await self._click_booking_option_top()
@@ -1032,16 +1124,13 @@ class VieShowTakeoverV3:
                     await asyncio.sleep(0.04)
                     if await self._has_rules_checkbox():
                         self._report("Rules page appeared after payment option click.")
-                        await self._click_rules_agree()
-                        await self._click_rules_continue()
+                        await self._agree_rules_then_continue()
                         break
                 await asyncio.sleep(0.03)
                 continue
 
             if state == "booking_rules":
-                await self._click_rules_agree()
-                await self._click_rules_continue()
-                await asyncio.sleep(0.03)
+                await self._agree_rules_then_continue()
                 continue
 
             if state == "ticket_type":
@@ -1119,7 +1208,7 @@ class VieShowTakeoverV3:
 
     async def _recover_from_site_error(self) -> None:
         """Back off, then return to the showtime page after a VieShow error page."""
-        delay = SITE_ERROR_BACKOFF_SECONDS[min(self._site_error_count, len(SITE_ERROR_BACKOFF_SECONDS) - 1)]
+        delay = self.timing.site_error_delay(self._site_error_count)
         self._site_error_count += 1
         target = self._showtime_url
         self._report(
@@ -1136,7 +1225,31 @@ class VieShowTakeoverV3:
             await self.cdp._send("Page.navigate", {"url": target})  # noqa: SLF001
         else:
             await self.cdp.evaluate("history.back()")
-        await asyncio.sleep(SHOWTIME_RETRY_DELAY_SECONDS)
+        await asyncio.sleep(self.timing.showtime_retry)
+
+    async def _agree_rules_then_continue(self) -> bool:
+        """Tick the rules box, and only press continue once it is really ticked.
+
+        Pressing continue on an unticked box submits nothing but used to arm
+        the continue wait, costing seconds; retry the tick instead.
+        """
+        if not await self._click_rules_agree():
+            await asyncio.sleep(self.timing.rules_retry)
+            return False
+        clicked = await self._click_rules_continue()
+        await asyncio.sleep(0.03)
+        return clicked
+
+    def _report_step_time(self, previous: str, state: str) -> None:
+        now = asyncio.get_running_loop().time()
+        started = self._state_changed_at
+        self._state_changed_at = now
+        if not previous or started is None:
+            return
+        label = lambda key: STATE_LABEL.get(key, key)  # noqa: E731
+        self._report(f"⏱ {label(previous)} → {label(state)}：{now - started:.2f} 秒")
+        if state == "order_confirm" and self._first_click_at is not None:
+            self._report(f"⏱ 從點場次到付款頁共 {now - self._first_click_at:.2f} 秒")
 
     async def _ensure_page_visible(self) -> None:
         """Raise the Chrome window when the tab is hidden (minimized/occluded).
@@ -1169,6 +1282,9 @@ class VieShowTakeoverV3:
         takeover = self.config.vieshow.takeover
         cdp_url = takeover.resolved_cdp_url()
         page_filter = takeover.page_url_substring or "vscinemas.com.tw"
+        changed = self.timing.changed()
+        if changed:
+            self._report("速度設定（與預設不同）：" + "、".join(f"{key}={value:g}s" for key, value in changed.items()))
         self._report(f"Attach CDP: {cdp_url}")
         target = await self.cdp.connect(cdp_url=cdp_url, page_url_substring=page_filter)
         self._report(f"Attached tab: {target.url}")

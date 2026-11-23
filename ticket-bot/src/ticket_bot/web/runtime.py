@@ -7,6 +7,7 @@ from datetime import datetime
 import math
 
 from ticket_bot.config import AppConfig, EventConfig, SessionConfig, TakeoverConfig, VieShowConfig
+from ticket_bot.vieshow_takeover_v3.timing import VieShowTiming, timing_from_settings
 
 def _parse_int(value: object, default: int) -> int:
     try:
@@ -102,6 +103,7 @@ class RuntimeSpec:
     session: SessionConfig = field(repr=False)
     mode: str
     watch_interval: float
+    timing: VieShowTiming = field(default_factory=VieShowTiming)
 
 
 def build_runtime_objects(data: dict, base: AppConfig | None = None) -> RuntimeSpec:
@@ -194,7 +196,8 @@ def build_runtime_objects(data: dict, base: AppConfig | None = None) -> RuntimeS
         formats = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M")
         if not any(_valid_datetime(sale_time, fmt) for fmt in formats):
             raise ValueError("開賣時間格式不正確")
-    return RuntimeSpec(cfg, event, session, "takeover" if takeover["enabled"] else mode, watch_interval)
+    return RuntimeSpec(cfg, event, session, "takeover" if takeover["enabled"] else mode, watch_interval,
+                       timing_from_settings(data))
 
 
 def _valid_datetime(value: str, fmt: str) -> bool:

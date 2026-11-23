@@ -21,7 +21,11 @@ class RunConflict(RuntimeError):
 def create_bot(spec: RuntimeSpec):
     if spec.mode == "takeover":
         from ticket_bot.vieshow_takeover_v3 import VieShowTakeoverV3
-        return VieShowTakeoverV3(spec.config, spec.event, session=spec.session)
+        bot = VieShowTakeoverV3(spec.config, spec.event, session=spec.session)
+        timing = getattr(spec, "timing", None)
+        if timing is not None:
+            bot.timing = timing  # read at run time, so swapping after init is safe
+        return bot
     from ticket_bot.platforms.vieshow import VieShowBot
     return VieShowBot(spec.config, spec.event, session=spec.session)
 

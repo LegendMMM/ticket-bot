@@ -9,12 +9,14 @@ import threading
 import time
 import uuid
 
+from ticket_bot.vieshow_takeover_v3.timing import setting_keys as _timing_setting_keys
+
 SETTING_KEYS = frozenset({
     "attach_debug_port", "attach_page_url_substring", "ticket_count", "ticket_type",
     "seat_preference", "watch_interval", "sale_time_date", "sale_time_time",
     "sale_time_enabled", "movie_keyword", "theater_code", "theater_keyword",
     "showtime_keyword", "selected_showtime_value",
-})
+}) | _timing_setting_keys()
 
 
 def atomic_write(path: Path, text: str) -> None:

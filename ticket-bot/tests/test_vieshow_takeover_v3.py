@@ -244,11 +244,13 @@ async def test_continue_is_not_reclicked_while_page_is_navigating(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_continue_retries_after_interval_and_stops_at_limit(monkeypatch):
+async def test_continue_waits_while_navigating_and_retries_fast_when_nothing_happened(monkeypatch):
     bot = _make_bot()
     url = "https://sales.vscinemas.com.tw/VieShowTicketT2/Home/SelectSeats"
     bot._current_url = url  # noqa: SLF001
     now = [100.0]
+    nav = ["idle"]
+    timing = bot.timing
 
     class FakeLoop:
         def time(self):
@@ -257,21 +259,40 @@ async def test_continue_retries_after_interval_and_stops_at_limit(monkeypatch):
     async def click():
         return True
 
+    async def arm():
+        return "t1"
+
+    async def navigation_state(token):
+        return nav[0]
+
     monkeypatch.setattr(flow_module.asyncio, "get_running_loop", lambda: FakeLoop())
     monkeypatch.setattr(bot, "_click_primary_continue", click)
+    monkeypatch.setattr(bot, "_arm_navigation_probe", arm)
+    monkeypatch.setattr(bot, "_navigation_state", navigation_state)
 
     assert await bot._click_continue_tracked() is True
-    now[0] += flow_module.CONTINUE_RETRY_INTERVAL_SECONDS - 0.5
-    assert bot._continue_pending(url) is True  # still waiting for navigation
-    now[0] += 1.0
-    assert bot._continue_pending(url) is False  # >= interval: one retry allowed
+    # Nothing happened yet: hold briefly, then allow a quick re-click.
+    now[0] += timing.continue_no_nav / 2
+    assert await bot._continue_pending(url) is True
+    now[0] += timing.continue_no_nav
+    assert await bot._continue_pending(url) is False
+    # The page is unloading / posting back: keep waiting up to the max wait.
+    nav[0] = "busy"
+    assert await bot._continue_pending(url) is True
+    assert await bot._continue_pending(url, {"hasBusyOverlay": True}) is True
+    now[0] = 100.0 + timing.continue_max_wait + 0.01
+    assert await bot._continue_pending(url) is False
+    # A new document already loaded: never block.
+    now[0] = 100.0 + 0.1
+    nav[0] = "new"
+    assert await bot._continue_pending(url) is False
+    # No click cap by default; an explicit cap still stops clicks.
+    nav[0] = "busy"
     for _ in range(50):
         assert await bot._click_continue_tracked() is True
-        now[0] += flow_module.CONTINUE_RETRY_INTERVAL_SECONDS
-    assert bot._continue_pending(url) is False  # no click cap: keeps retrying
     monkeypatch.setattr(flow_module, "CONTINUE_MAX_CLICKS_PER_PAGE", 5)
-    assert bot._continue_pending(url) is True  # an explicit cap still stops clicks
-    assert bot._continue_pending("https://sales.vscinemas.com.tw/VieShowTicketT2/Home/OrderConfirm") is False
+    assert await bot._continue_pending(url) is True
+    assert await bot._continue_pending("https://sales.vscinemas.com.tw/VieShowTicketT2/Home/OrderConfirm") is False
 
 
 @pytest.mark.asyncio
@@ -806,10 +827,19 @@ async def test_ticket_showtime_uses_retry_delay(monkeypatch):
     monkeypatch.setattr(bot, "_click_no_seat_ok_if_present", fake_click_no_seat_ok_if_present)
     monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.flow.asyncio.sleep", fake_sleep)
 
+    waits: list[float] = []
+
+    async def fake_wait_navigation_start(token, timeout):
+        waits.append(timeout)
+        return True
+
+    monkeypatch.setattr(bot, "_wait_navigation_start", fake_wait_navigation_start)
     result = await bot._run_state_machine()
 
     assert result is True
-    assert flow_module.SHOWTIME_RETRY_DELAY_SECONDS in sleeps
+    # After a successful click it waits for the page to start leaving, not a fixed delay.
+    assert waits == [bot.timing.after_showtime_click]
+    assert flow_module.SHOWTIME_RETRY_DELAY_SECONDS not in sleeps
 
 
 @pytest.mark.asyncio

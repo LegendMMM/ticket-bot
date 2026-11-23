@@ -128,6 +128,24 @@
           </div>
         </div>
 
+        <details class="advanced" id="speed">
+          <summary>速度設定（每個環節的秒數）<span class="muted sm" id="speed-summary"></span></summary>
+          <fieldset id="settings-speed" class="form">
+            <p class="hint">留空就用預設值。數字越小越快，但重整太頻繁容易被威秀擋。每一格都有下限，填太小會自動調回下限。改了要下次按「開始」才生效。</p>
+            {% for knob in timing_knobs %}
+            <div class="field">
+              <label for="timing_{{ knob.key }}">{{ knob.label }}</label>
+              <div class="inline timing-input">
+                <input id="timing_{{ knob.key }}" data-timing type="number" inputmode="decimal" step="0.05" min="{{ knob.minimum }}" max="{{ knob.maximum }}" placeholder="預設 {{ '%g'|format(knob.default) }}">
+                <span class="muted sm">秒</span>
+              </div>
+              <p class="hint">{{ knob.hint }}範圍 {{ '%g'|format(knob.minimum) }}～{{ '%g'|format(knob.maximum) }} 秒。</p>
+            </div>
+            {% endfor %}
+            <button type="button" class="btn ghost sm" id="btn-timing-reset">全部恢復預設</button>
+          </fieldset>
+        </details>
+
         <details class="advanced" id="advanced">
           <summary>進階設定</summary>
           <fieldset id="settings-advanced" class="form">

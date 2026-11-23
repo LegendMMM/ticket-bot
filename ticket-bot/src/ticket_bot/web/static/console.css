@@ -209,3 +209,6 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; width: 100%; }
   .head-actions .btn { flex: 1; }
   .countdown { margin-left: 0; width: 100%; }
 }
+.timing-input { max-width: 220px; }
+.timing-input input { font-variant-numeric: tabular-nums; }
+#speed summary .muted { margin-left: 4px; }

@@ -43,6 +43,7 @@ from ticket_bot.web.runtime import (
     build_runtime_objects,
 )
 from ticket_bot.web.storage import CaseStore, SettingsStore
+from ticket_bot.vieshow_takeover_v3.timing import KNOBS as TIMING_KNOBS
 
 
 def _launch_handoff_browser(debug_port: int) -> tuple[bool, str]:
@@ -126,7 +127,7 @@ def create_app(config_path: str = "config.yaml", *, controller_factory=RunContro
     @app.route("/")
     def index():
         registry.get(request.args.get("job", "default"))
-        return render_template("index.html", theaters=THEATER_CODES)
+        return render_template("index.html", theaters=THEATER_CODES, timing_knobs=TIMING_KNOBS)
 
     @app.route("/api/jobs", methods=["GET", "POST"])
     def jobs():

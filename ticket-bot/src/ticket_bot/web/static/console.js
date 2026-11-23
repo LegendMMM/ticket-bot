@@ -12,8 +12,10 @@
   };
   const STEP_OF = {ticket_showtime: 1, site_error: 1, booking_option: 2, booking_rules: 2, ticket_type: 3, seat_selection: 4, order_confirm: 5, success: 5};
   const TICKET_TYPE = {full: "全票", student: "學生票", ishow: "會員票", senior: "敬老票", love: "愛心票"};
+  const TIMING_KEYS = Array.from(document.querySelectorAll("[data-timing]"), (el) => el.id);
   const SETTING_KEYS = ["attach_debug_port", "attach_page_url_substring", "ticket_count", "ticket_type", "seat_preference", "watch_interval",
-    "sale_time_date", "sale_time_time", "sale_time_enabled", "movie_keyword", "theater_code", "theater_keyword", "showtime_keyword", "selected_showtime_value"];
+    "sale_time_date", "sale_time_time", "sale_time_enabled", "movie_keyword", "theater_code", "theater_keyword", "showtime_keyword", "selected_showtime_value",
+    ...TIMING_KEYS];
   const FORM_KEYS = SETTING_KEYS.filter((key) => !["ticket_count", "selected_showtime_value"].includes(key));
   const CASE_KEYS = SETTING_KEYS.filter((key) => key !== "attach_debug_port");
 
@@ -94,14 +96,29 @@
     values.selected_showtime_value = selectedShowtime().value;
     return values;
   }
-  function applySettings(values) {
+  function applySettings(values, {resetMissingTiming = false} = {}) {
     for (const key of FORM_KEYS) {
-      if (!Object.hasOwn(values, key)) continue;
+      if (!Object.hasOwn(values, key)) {
+        // 切換任務時，沒設過的秒數要回到預設，不能沿用上一個任務的值。
+        if (resetMissingTiming && TIMING_KEYS.includes(key)) $(key).value = "";
+        continue;
+      }
       if (key === "sale_time_enabled") $(key).checked = values[key] === true;
       else $(key).value = String(values[key] ?? "");
     }
     if (Object.hasOwn(values, "ticket_count")) setTicketCount(String(values.ticket_count || "2"));
-    syncSeatSeg(); syncSaleFields();
+    syncSeatSeg(); syncSaleFields(); syncSpeedSummary();
+  }
+  function clampTiming(el) {
+    if (el.value.trim() === "") return;
+    const value = Number(el.value), min = Number(el.min), max = Number(el.max);
+    if (!Number.isFinite(value)) { el.value = ""; return; }
+    const clamped = Math.min(max, Math.max(min, value));
+    if (clamped !== value) { el.value = String(clamped); toast(`秒數超出範圍，已調整為 ${clamped} 秒`); }
+  }
+  function syncSpeedSummary() {
+    const custom = TIMING_KEYS.filter((key) => $(key).value.trim() !== "").length;
+    $("speed-summary").textContent = custom ? ` · 已自訂 ${custom} 項` : " · 全部預設";
   }
   function setTicketCount(value) {
     ticketCount = value;
@@ -187,7 +204,7 @@
       const data = await api("/api/settings", "GET", undefined, job);
       if (job !== jobId) return;
       const values = data.settings || {};
-      applySettings(values);
+      applySettings(values, {resetMissingTiming: true});
       setRememberedShowtime(String(values.selected_showtime_value || ""));
       $("showtime-hint").textContent = "Chrome 停在電影場次頁時按「抓場次」。已在票種或座位頁可以不指定。";
       $("save-state").textContent = "修改會自動儲存";
@@ -609,6 +626,7 @@
     const locked = running || busy || !connected || !settingsReady;
     $("settings").disabled = locked;
     $("settings-advanced").disabled = locked;
+    $("settings-speed").disabled = locked;
     $("attach_debug_port").disabled = locked || jobId !== "default";
     $("btn-fetch-showtimes").disabled = locked || !open;
     $("legacy-block").hidden = jobId !== "default";
@@ -691,6 +709,13 @@
       button.setAttribute("role", "radio");
       button.addEventListener("click", () => { $("seat_preference").value = button.dataset.seat; syncSeatSeg(); scheduleSave(); });
     }
+    // 先夾住範圍再存檔：這個 listener 比 bind() 裡的存檔 listener 先註冊。
+    for (const key of TIMING_KEYS) $(key).addEventListener("change", () => { clampTiming($(key)); syncSpeedSummary(); });
+    $("btn-timing-reset").addEventListener("click", () => {
+      for (const key of TIMING_KEYS) $(key).value = "";
+      syncSpeedSummary(); scheduleSave(); toast("速度設定已全部恢復預設");
+    });
+    syncSpeedSummary();
     const today = new Date();
     $("sale_time_date").value = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
     syncSaleFields();
