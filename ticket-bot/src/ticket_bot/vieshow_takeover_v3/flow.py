@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+import json
 import logging
 from typing import Any, Callable
 
@@ -13,15 +14,43 @@ from ticket_bot.config import AppConfig, EventConfig, SessionConfig
 logger = logging.getLogger(__name__)
 
 SHOWTIME_RETRY_DELAY_SECONDS = 1.0
+PRESALE_REFRESH_INTERVAL_SECONDS = 5.0
 CDP_RECOVERY_DELAY_SECONDS = 1.0
+# After clicking a "continue" button, wait for the URL to change instead of
+# clicking again. VieShow's ticket -> seat navigation takes ~2.5s in practice.
+CONTINUE_RETRY_INTERVAL_SECONDS = 2.0
+SITE_ERROR_BACKOFF_SECONDS = (5.0, 10.0, 20.0, 30.0)
+CONTINUE_MAX_CLICKS_PER_PAGE = 0  # 0 = unlimited (keep retrying until seats appear)
 
 
 READ_PAGE_STATE_JS = """
 (() => {
   const txt = String((document.body && (document.body.innerText || document.body.textContent)) || "").replace(/\\s+/g, " ").trim();
   const url = String(location.href || "");
+  const vis = (n) => {
+    if (!n) return false;
+    const r = n.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    const s = window.getComputedStyle(n);
+    return !!s && s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity || "1") >= 0.05;
+  };
+  const loginUser = Array.from(document.querySelectorAll("input[type='email'],input[name='UserName'],input[name*='user' i]")).find(vis);
+  const loginPassword = Array.from(document.querySelectorAll("input[type='password']")).find(vis);
   let state = "unknown";
-  if (/\\/(?:VieShow|Live)TicketT2\\/Home\\/OrderConfirm/i.test(url) || /(OrderConfirm|\\u8acb\\u9078\\u64c7\\u4ed8\\u6b3e\\u65b9\\u5f0f)/i.test(txt)) state = "order_confirm";
+  let blockedReason = "";
+  const title = String(document.title || "");
+  // Akamai deny page ("Access Denied" + edgesuite reference) or plain 403/429 bodies.
+  if (/access denied/i.test(title + " " + txt.slice(0, 400)) && /(edgesuite|reference\\s*#)/i.test(txt)) blockedReason = "Akamai Access Denied (403)";
+  else if (/^\\s*(403 forbidden|429 too many requests)/i.test(title) || /^(403 forbidden|429 too many requests)\\b/i.test(txt)) blockedReason = title || txt.slice(0, 40);
+  else {
+    const challenge = Array.from(document.querySelectorAll(
+      "iframe[src*='recaptcha'],iframe[src*='hcaptcha'],iframe[src*='challenges.cloudflare'],#sec-if-cpt-container,#sec-cpt-if,iframe[src*='_sec/cp_challenge']"
+    )).find(vis);
+    if (challenge) blockedReason = "CAPTCHA / bot challenge";
+  }
+  if (blockedReason) state = "blocked";
+  else if (loginUser && loginPassword) state = "login_required";
+  else if (/\\/(?:VieShow|Live)TicketT2\\/Home\\/OrderConfirm/i.test(url) || /(OrderConfirm|\\u8acb\\u9078\\u64c7\\u4ed8\\u6b3e\\u65b9\\u5f0f)/i.test(txt)) state = "order_confirm";
   else if (/\\/(?:VieShow|Live)TicketT2\\/Home\\/SelectSeats/i.test(url) || /(screen|seat|\\u9078\\u64c7\\u5ea7\\u4f4d)/i.test(txt)) state = "seat_selection";
   else if (/\\/(?:VieShow|Live)TicketT2\\//i.test(url) || /(ticket|\\u4e00\\u822c\\u7968\\u7a2e|\\u5168\\u7968)/i.test(txt)) state = "ticket_type";
   else if (/\\/vsTicketing\\/ticketing\\/booking\\.aspx/i.test(url)) {
@@ -32,10 +61,40 @@ READ_PAGE_STATE_JS = """
   return {
     state,
     url,
+    blockedReason,
     readyState: String(document.readyState || ""),
-    hasBusyOverlay: !!document.querySelector(".loading,.loader,.spinner,.blockUI,[aria-busy='true'],.swal2-container"),
+    hasBusyOverlay: Array.from(document.querySelectorAll(".loading,.loader,.spinner,.blockUI,[aria-busy='true'],.swal2-container")).some(vis),
   };
 })()
+"""
+
+
+LOGIN_ISHOW_JS = """
+(email, password) => {
+  const vis = (n) => {
+    if (!n) return false;
+    const r = n.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    const s = window.getComputedStyle(n);
+    return !!s && s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity || "1") >= 0.05;
+  };
+  const username = Array.from(document.querySelectorAll("input[type='email'],input[name='UserName'],input[name*='user' i]")).find(vis);
+  const passwordInput = Array.from(document.querySelectorAll("input[type='password']")).find(vis);
+  const submit = Array.from(document.querySelectorAll("button[type='submit'],input[type='submit']")).find(vis);
+  if (!username || !passwordInput || !submit) return { submitted: false };
+  const setValue = (node, value) => {
+    const proto = Object.getPrototypeOf(node);
+    const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
+    if (descriptor && descriptor.set) descriptor.set.call(node, value);
+    else node.value = value;
+    node.dispatchEvent(new Event("input", { bubbles: true }));
+    node.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  setValue(username, email);
+  setValue(passwordInput, password);
+  submit.click();
+  return { submitted: true };
+}
 """
 
 
@@ -70,6 +129,8 @@ READ_SHOWTIME_OPTIONS_JS = """
       top: r.top,
       left: r.left,
       selected: /active|selected|current/i.test(String(n.className || "")),
+      unavailable: /^\\s*(?:javascript:)?\\s*alert\\s*\\(/i.test(String(n.getAttribute("onclick") || ""))
+        && /^(?:#|javascript:|$)/i.test(String(n.getAttribute("href") || "")),
     });
   }
   out.sort((a, b) => (a.top - b.top) || (a.left - b.left));
@@ -238,6 +299,46 @@ READ_NO_SEAT_OK_BUTTON_JS = """
 """
 
 
+READ_SEAT_INVENTORY_JS = """
+(() => {
+  const container = document.querySelector("#select-seats-container");
+  const seats = container
+    ? Array.from(container.querySelectorAll("td[data-type][data-name][data-col][data-status]"))
+    : [];
+  const isSelected = (n) => {
+    const status = String(n.dataset.status || "");
+    const type = String(n.dataset.type || "").toLowerCase();
+    const image = String((n.querySelector("img") && n.querySelector("img").getAttribute("src")) || "");
+    return status === "5" || type === "selected" || /standard_selected/i.test(image);
+  };
+  const selected = seats.filter(isSelected);
+  const available = seats.filter((n) => {
+    const type = String(n.dataset.type || "").toLowerCase();
+    return type === "empty" && !isSelected(n);
+  }).map((n) => {
+    const r = n.getBoundingClientRect();
+    return {
+      id: String(n.id || ""),
+      row: String(n.dataset.name || ""),
+      col: String(n.dataset.col || ""),
+      x: r.left + r.width / 2,
+      y: r.top + r.height / 2,
+    };
+  });
+  const soldCount = seats.filter((n) => String(n.dataset.type || "").toLowerCase() === "sold").length;
+  return {
+    ready: !!container && seats.length > 0,
+    seatCount: seats.length,
+    availableCount: available.length,
+    selectedCount: selected.length,
+    selectedSeats: selected.map(n => `${n.dataset.name || ''}排 ${n.dataset.col || ''}號`),
+    soldCount,
+    availableSeats: available,
+  };
+})()
+"""
+
+
 CLICK_PRIMARY_CONTINUE_JS = """
 (() => {
   const txt = (n) => String((n && (n.innerText || n.textContent || n.value)) || "").replace(/\\s+/g, " ").trim();
@@ -323,8 +424,21 @@ class VieShowTakeoverV3:
         self._last_state = ""
         self._last_wait_second: int | None = None
         self._sale_time_dt = _parse_sale_time(event.sale_time)
+        self._next_presale_refresh = 0.0
+        self._sale_open_refreshed = False
         self._ticket_qty_ready = False
+        self._seat_refresh_count = 0
+        self._seat_map_wait_count = 0
         self.last_success_info = ""
+        self.notification_details = ""
+        self.blocked_reason = ""
+        self._current_url = ""
+        self._continue_url = ""
+        self._continue_clicks = 0
+        self._continue_last_click = 0.0
+        self._continue_exhausted_reported = False
+        self._showtime_url = ""
+        self._site_error_count = 0
 
     def set_status_callback(self, callback: Callable[[str], None]) -> None:
         self._status_callback = callback
@@ -349,32 +463,61 @@ class VieShowTakeoverV3:
     @staticmethod
     def _state_from_url(url: str, js_state: str) -> str:
         lower = str(url or "").lower()
+        # A deny/challenge page keeps the original URL, so it must win over
+        # URL routing; otherwise the bot would keep reloading into the block.
+        if js_state == "blocked":
+            return "blocked"
+        # VieShow's ASP.NET error page (customErrors redirect), e.g.
+        # /vsTicketing/error.html?aspxerrorpath=/vsTicketing/ticketing/ticket.aspx
+        if "aspxerrorpath=" in lower or "/vsticketing/error.html" in lower or "/home/error" in lower:
+            return "site_error"
+        # OrderConfirm means the seats are already held. Guests see an iShow
+        # login form here, but that is the hand-off point, not a login step:
+        # never treat it as login_required (which would report failure and,
+        # with credentials configured, auto-submit a login on the payment page).
+        if "/vieshowtickett2/home/orderconfirm" in lower or "/livetickett2/home/orderconfirm" in lower:
+            return "order_confirm"
+        if js_state == "login_required":
+            return "login_required"
         if "/vsticketing/ticketing/ticket.aspx" in lower:
             return "ticket_showtime"
         if "/vsticketing/ticketing/booking.aspx" in lower:
             return js_state if js_state in {"booking_rules", "booking_option"} else "booking_option"
         if "/vieshowtickett2/home/selectseats" in lower or "/livetickett2/home/selectseats" in lower:
             return "seat_selection"
-        if "/vieshowtickett2/home/orderconfirm" in lower or "/livetickett2/home/orderconfirm" in lower:
-            return "order_confirm"
         if "/vieshowtickett2/" in lower or "/livetickett2/" in lower:
             return "ticket_type"
         return js_state or "unknown"
 
-    async def _wait_page_ready(self, timeout: float = 1.8) -> None:
+    async def _login_ishow(self) -> bool:
+        vieshow = self.config.vieshow
+        if not (vieshow.auto_login and vieshow.ishow_email and vieshow.ishow_password):
+            self._report("iShow login is required; enter the account and password in the control panel.")
+            return False
+        payload = await self.cdp.evaluate(
+            f"({LOGIN_ISHOW_JS})({json.dumps(vieshow.ishow_email)}, {json.dumps(vieshow.ishow_password)})"
+        )
+        submitted = bool(isinstance(payload, dict) and payload.get("submitted"))
+        self._report("Submitted iShow login form." if submitted else "Could not find the iShow login form.")
+        return submitted
+
+    async def _wait_page_ready(self, timeout: float = 1.8) -> dict[str, Any]:
         deadline = asyncio.get_running_loop().time() + timeout
+        info: dict[str, Any] = {}
         while not self._stop_requested and asyncio.get_running_loop().time() < deadline:
             info = await self._read_state()
             if str(info.get("readyState") or "") in {"interactive", "complete"} and not bool(info.get("hasBusyOverlay")):
-                return
+                return info
             await asyncio.sleep(0.03)
+        return info
 
     async def _move_and_click(self, x: float, y: float) -> None:
-        try:
-            await self.cdp.human_mouse_move(self._last_mouse, (x, y), duration_ms=55, steps=5)
-        except Exception:
-            await self.cdp.dispatch_mouse_event("mouseMoved", x, y, button="none", click_count=0)
-        await self.cdp.dispatch_click(x, y)
+        # VieShow already resolved a visible target. Avoid the shared helper's
+        # repeated mouse movements and random pauses; keep a real press/release.
+        await self.cdp.dispatch_mouse_event("mouseMoved", x, y, button="none", click_count=0)
+        await self.cdp.dispatch_mouse_event("mousePressed", x, y, click_count=1)
+        await asyncio.sleep(0.03)
+        await self.cdp.dispatch_mouse_event("mouseReleased", x, y, click_count=1)
         self._last_mouse = (x, y)
 
     async def _click_button(
@@ -460,21 +603,37 @@ class VieShowTakeoverV3:
         if isinstance(payload, dict) and "x" in payload and "y" in payload:
             await self._move_and_click(float(payload["x"]), float(payload["y"]))
             self._report("Detected no-seat popup, clicked OK.")
+            # The server already answered "no seats", so the next continue
+            # click does not need to wait for a navigation that won't come.
+            self._continue_last_click = 0.0
             return True
         return False
 
     async def _wait_for_sale_window(self) -> bool:
+        if self._stop_requested:
+            return False
         if self._sale_time_dt is None:
             return True
         seconds_left = (self._sale_time_dt - datetime.now()).total_seconds()
         if seconds_left <= 0:
             self._last_wait_second = None
+            if not self._sale_open_refreshed:
+                await self.cdp._send("Page.reload", {"ignoreCache": True})  # noqa: SLF001
+                self._sale_open_refreshed = True
+                self._report("開賣時間已到，重整場次頁並重新確認開放狀態。")
+                return False
             return True
+        now = asyncio.get_running_loop().time()
+        if now >= self._next_presale_refresh:
+            await self.cdp._send("Page.reload", {"ignoreCache": True})  # noqa: SLF001
+            self._next_presale_refresh = now + PRESALE_REFRESH_INTERVAL_SECONDS
+            self._report("等待開賣：已重整場次頁。")
         bucket = int(seconds_left)
         if self._last_wait_second != bucket:
             self._last_wait_second = bucket
             self._report(f"Waiting for sale window: {bucket}s")
-        await asyncio.sleep(min(0.5, max(0.03, seconds_left - 0.15)))
+        seconds_left = (self._sale_time_dt - datetime.now()).total_seconds()
+        await asyncio.sleep(min(0.5, max(0.0, seconds_left)))
         return False
 
     async def _click_showtime(self) -> bool:
@@ -496,6 +655,9 @@ class VieShowTakeoverV3:
         if not target:
             target = next((o for o in options if bool(o.get("selected"))), None) or options[0]
 
+        if target.get("unavailable"):
+            self._report(f"場次 {target.get('text')} 目前只顯示售完／未開放提示，重新整理等待釋票。")
+            return False
         await self._move_and_click(float(target["x"]), float(target["y"]))
         self._report(f"Clicked showtime: {target.get('text') or '(unknown)'}")
         return True
@@ -575,12 +737,117 @@ class VieShowTakeoverV3:
             return True
         return False
 
+    def _continue_pending(self, url: str) -> bool:
+        """True while this page is still reacting to our last continue click.
+
+        A click is only repeated on the same URL after
+        CONTINUE_RETRY_INTERVAL_SECONDS (or right after a no-seat popup). When
+        CONTINUE_MAX_CLICKS_PER_PAGE is non-zero it caps the clicks per page.
+        """
+        if not url or url != self._continue_url or self._continue_clicks == 0:
+            return False
+        if CONTINUE_MAX_CLICKS_PER_PAGE and self._continue_clicks >= CONTINUE_MAX_CLICKS_PER_PAGE:
+            if not self._continue_exhausted_reported:
+                self._continue_exhausted_reported = True
+                self._report(
+                    f"「繼續」已點 {self._continue_clicks} 次仍未換頁，停止自動點擊；請手動按繼續，換頁後會自動接手。"
+                )
+            return True
+        elapsed = asyncio.get_running_loop().time() - self._continue_last_click
+        return elapsed < CONTINUE_RETRY_INTERVAL_SECONDS
+
+    async def _click_continue_tracked(self, tries: int = 10, pause: float = 0.06) -> bool:
+        """Click the primary continue button once and remember when/where."""
+        url = self._current_url
+        for _ in range(tries):
+            if await self._click_primary_continue():
+                if url != self._continue_url:
+                    self._continue_url = url
+                    self._continue_clicks = 0
+                    self._continue_exhausted_reported = False
+                self._continue_clicks += 1
+                self._continue_last_click = asyncio.get_running_loop().time()
+                return True
+            await asyncio.sleep(pause)
+        return False
+
+    async def _read_seat_inventory(self) -> dict[str, Any]:
+        payload = await self.cdp.evaluate(READ_SEAT_INVENTORY_JS)
+        if not isinstance(payload, dict):
+            return {
+                "ready": False,
+                "seatCount": 0,
+                "availableCount": 0,
+                "selectedCount": 0,
+                "soldCount": 0,
+                "availableSeats": [],
+            }
+        return {
+            "ready": bool(payload.get("ready")),
+            "seatCount": int(payload.get("seatCount") or 0),
+            "availableCount": int(payload.get("availableCount") or 0),
+            "selectedCount": int(payload.get("selectedCount") or 0),
+            "selectedSeats": list(payload.get("selectedSeats") or []),
+            "soldCount": int(payload.get("soldCount") or 0),
+            "availableSeats": list(payload.get("availableSeats") or []),
+        }
+
+    async def _select_available_seats(self, inventory: dict[str, Any], needed: int) -> bool:
+        seats = [seat for seat in list(inventory.get("availableSeats") or []) if "x" in seat and "y" in seat]
+        if needed <= 0:
+            return True
+        if len(seats) < needed:
+            return False
+
+        center_x = sum(float(seat["x"]) for seat in seats) / len(seats)
+        center_y = sum(float(seat["y"]) for seat in seats) / len(seats)
+        rows: dict[str, list[dict[str, Any]]] = {}
+        for seat in seats:
+            rows.setdefault(str(seat.get("row") or ""), []).append(seat)
+        for row in rows.values():
+            row.sort(key=lambda seat: float(seat["x"]))
+
+        groups: list[list[dict[str, Any]]] = []
+        for row in rows.values():
+            for start in range(0, len(row) - needed + 1):
+                candidate = row[start : start + needed]
+                if needed == 1 or all(
+                    abs(float(candidate[index + 1]["x"]) - float(candidate[index]["x"])) <= 45
+                    for index in range(len(candidate) - 1)
+                ):
+                    groups.append(candidate)
+        if not groups:
+            return False
+
+        preference = str(self.config.vieshow.seat_preference or "center").lower()
+
+        def score(group: list[dict[str, Any]]) -> tuple[float, float]:
+            avg_x = sum(float(seat["x"]) for seat in group) / len(group)
+            avg_y = sum(float(seat["y"]) for seat in group) / len(group)
+            if preference == "front":
+                return (avg_y, abs(avg_x - center_x))
+            if preference == "back":
+                return (-avg_y, abs(avg_x - center_x))
+            return (abs(avg_x - center_x) + abs(avg_y - center_y), abs(avg_y - center_y))
+
+        picked = min(groups, key=score)
+        for seat in picked:
+            await self._move_and_click(float(seat["x"]), float(seat["y"]))
+            await asyncio.sleep(0.03)
+        self._report(f"Selected available VieShow seats: {', '.join(str(seat.get('id') or '') for seat in picked)}")
+        return True
+
+    async def _reload_seat_page(self) -> None:
+        self._seat_refresh_count += 1
+        if self._seat_refresh_count == 1 or self._seat_refresh_count % 10 == 0:
+            self._report(f"No reservable seats yet; refreshing the seat map (attempt {self._seat_refresh_count}).")
+        await self.cdp._send("Page.reload", {"ignoreCache": True})  # noqa: SLF001
+        await asyncio.sleep(SHOWTIME_RETRY_DELAY_SECONDS)
+
     async def _click_rules_continue(self) -> bool:
         await self.cdp.evaluate("window.scrollTo(0, document.body.scrollHeight); true;")
-        for _ in range(20):
-            if await self._click_primary_continue():
-                return True
-            await asyncio.sleep(0.05)
+        if await self._click_continue_tracked(tries=20, pause=0.05):
+            return True
         self._report("Rules continue button not ready.")
         return False
 
@@ -686,13 +953,37 @@ class VieShowTakeoverV3:
 
     async def _run_state_machine(self) -> bool:
         while not self._stop_requested:
-            await self._wait_page_ready(timeout=1.0)
-            info = await self._read_state()
-            state = self._state_from_url(str(info.get("url") or ""), str(info.get("state") or "unknown"))
+            info = await self._wait_page_ready(timeout=1.0)
+            if not info:
+                info = await self._read_state()
+            url = str(info.get("url") or "")
+            self._current_url = url
+            state = self._state_from_url(url, str(info.get("state") or "unknown"))
+
+            # Bug fix: do not re-click "continue" while the page is navigating.
+            # Skip the whole branch so a half-loaded seat map is not mistaken
+            # for "no seats" and reloaded mid-submit.
+            if state in {"booking_option", "booking_rules", "ticket_type", "seat_selection"} and self._continue_pending(url):
+                await asyncio.sleep(0.05)
+                continue
 
             if state != self._last_state:
                 self._last_state = state
                 self._report(f"State: {state}")
+
+            if state == "blocked":
+                # Stop instead of reloading: hammering a deny/challenge page
+                # only extends the block. The user must clear it by hand.
+                reason = str(info.get("blockedReason") or "blocked")
+                self.blocked_reason = reason
+                self._report(f"偵測到威秀阻擋或驗證頁（{reason}），已停止重整，請手動處理後再重新開始。")
+                return False
+            if state == "site_error":
+                await self._recover_from_site_error()
+                continue
+            self._site_error_count = 0
+            if state == "ticket_showtime" and "movie=" in url.lower():
+                self._showtime_url = url.split("#", 1)[0]
             if state in {"ticket_showtime", "booking_option", "booking_rules"}:
                 self._ticket_qty_ready = False
 
@@ -702,7 +993,18 @@ class VieShowTakeoverV3:
                 if await self._click_no_seat_ok_if_present():
                     await asyncio.sleep(SHOWTIME_RETRY_DELAY_SECONDS)
                     continue
-                await self._click_showtime()
+                if not await self._click_showtime():
+                    if self._showtime_url and "movie=" not in url.lower():
+                        # Landed on a bare ticket.aspx (e.g. after an error
+                        # page): it never lists showtimes, so go back to the movie.
+                        self._report("場次頁少了電影參數，回到原本的場次頁。")
+                        await self.cdp._send("Page.navigate", {"url": self._showtime_url})  # noqa: SLF001
+                        await asyncio.sleep(SHOWTIME_RETRY_DELAY_SECONDS)
+                        continue
+                    self._report("場次尚未開放，重整頁面後重試。")
+                    await self.cdp._send("Page.reload", {"ignoreCache": True})  # noqa: SLF001
+                    await asyncio.sleep(SHOWTIME_RETRY_DELAY_SECONDS)
+                    continue
                 await asyncio.sleep(0.02)
                 await self._close_dialog_if_present()
                 await asyncio.sleep(SHOWTIME_RETRY_DELAY_SECONDS)
@@ -746,41 +1048,117 @@ class VieShowTakeoverV3:
                 if not done:
                     done = await self._select_general_full_ticket_count()
                 if done:
-                    clicked = False
-                    for _ in range(10):
-                        clicked = await self._click_primary_continue()
-                        if clicked:
-                            break
-                        await asyncio.sleep(0.06)
-                    if not clicked:
+                    if not await self._click_continue_tracked():
                         self._report("Ticket type page: continue button not clickable yet.")
                 await asyncio.sleep(0.05)
                 continue
 
             if state == "seat_selection":
                 if await self._click_no_seat_ok_if_present():
-                    await asyncio.sleep(SHOWTIME_RETRY_DELAY_SECONDS)
+                    await self._reload_seat_page()
                     continue
-                clicked = False
-                for _ in range(10):
-                    clicked = await self._click_primary_continue()
-                    if clicked:
-                        break
-                    await asyncio.sleep(0.06)
-                if not clicked:
+
+                inventory = await self._read_seat_inventory()
+                if not bool(inventory.get("ready")):
+                    self._seat_map_wait_count += 1
+                    if self._seat_map_wait_count >= 10:
+                        self._seat_map_wait_count = 0
+                        await self._reload_seat_page()
+                    else:
+                        await asyncio.sleep(0.1)
+                    continue
+
+                self._seat_map_wait_count = 0
+                required = max(1, int(self.event.ticket_count or 1))
+                selected_count = int(inventory.get("selectedCount") or 0)
+                available_count = int(inventory.get("availableCount") or 0)
+                if selected_count < required and selected_count + available_count >= required:
+                    await self._select_available_seats(inventory, required - selected_count)
+                    inventory = await self._read_seat_inventory()
+                    selected_count = int(inventory.get("selectedCount") or 0)
+
+                if selected_count < required:
+                    await self._reload_seat_page()
+                    continue
+
+                self._seat_refresh_count = 0
+                self.notification_details = (
+                    f"座位頁已選數量：{selected_count}\n"
+                    f"選取座位：{', '.join(inventory.get('selectedSeats') or []) or '未讀取座號，請查看原瀏覽器'}"
+                )
+                if not await self._click_continue_tracked():
                     self._report("Seat page: continue button not clickable yet.")
                 await asyncio.sleep(0.05)
                 continue
 
+            if state == "login_required":
+                if not await self._login_ishow():
+                    return False
+                await asyncio.sleep(1.0)
+                continue
+
             if state == "order_confirm":
-                self.last_success_info = "Reached OrderConfirm"
-                self._report("Reached OrderConfirm page, takeover flow completed.")
+                # Hand-off point: never log in, fill buyer data or pay here.
+                needs_login = str(info.get("state") or "") == "login_required"
+                message = "已保留座位，請登入後付款" if needs_login else "已保留座位，請在瀏覽器完成付款"
+                self.last_success_info = message
+                details = str(getattr(self, "notification_details", "") or "")
+                self.notification_details = f"{message}\n{details}".strip()
+                self._report(f"{message}（已到 OrderConfirm，接手流程結束，不會自動登入或付款）")
                 return True
 
             await self._close_dialog_if_present()
             await asyncio.sleep(0.08)
 
         return False
+
+    async def _recover_from_site_error(self) -> None:
+        """Back off, then return to the showtime page after a VieShow error page."""
+        delay = SITE_ERROR_BACKOFF_SECONDS[min(self._site_error_count, len(SITE_ERROR_BACKOFF_SECONDS) - 1)]
+        self._site_error_count += 1
+        target = self._showtime_url
+        self._report(
+            f"威秀網站回傳錯誤頁（第 {self._site_error_count} 次），{delay:.0f} 秒後"
+            + ("回到場次頁重試。" if target else "返回上一頁重試。")
+        )
+        waited = 0.0
+        while waited < delay and not self._stop_requested:
+            await asyncio.sleep(0.5)
+            waited += 0.5
+        if self._stop_requested:
+            return
+        if target:
+            await self.cdp._send("Page.navigate", {"url": target})  # noqa: SLF001
+        else:
+            await self.cdp.evaluate("history.back()")
+        await asyncio.sleep(SHOWTIME_RETRY_DELAY_SECONDS)
+
+    async def _ensure_page_visible(self) -> None:
+        """Raise the Chrome window when the tab is hidden (minimized/occluded).
+
+        Chrome stops acknowledging Input.dispatchMouseEvent on hidden pages, so
+        every click would stall. Minimize-then-restore forces it to the front.
+        """
+        try:
+            state = await self.cdp.evaluate("document.visibilityState")
+            if state != "hidden":
+                return
+            win = await self.cdp._send("Browser.getWindowForTarget", {})  # noqa: SLF001
+            window_id = (win or {}).get("windowId")
+            if window_id is None:
+                return
+            original = str(((win or {}).get("bounds") or {}).get("windowState") or "normal")
+            restore = original if original in {"maximized", "fullscreen"} else "normal"
+            for window_state in ("minimized", restore):
+                await self.cdp._send(  # noqa: SLF001
+                    "Browser.setWindowBounds",
+                    {"windowId": window_id, "bounds": {"windowState": window_state}},
+                )
+                await asyncio.sleep(0.3)
+            await self.cdp._send("Page.bringToFront", {})  # noqa: SLF001
+            self._report("Chrome 視窗被遮住或最小化，已自動叫回前景。")
+        except Exception:
+            pass
 
     async def run(self) -> bool:
         takeover = self.config.vieshow.takeover
@@ -793,6 +1171,7 @@ class VieShowTakeoverV3:
             await self.cdp._send("Page.enable", {})  # noqa: SLF001
         except CDPError:
             pass
+        await self._ensure_page_visible()
         while not self._stop_requested:
             try:
                 return await self._run_state_machine()
@@ -800,6 +1179,7 @@ class VieShowTakeoverV3:
                 if self._stop_requested:
                     return False
                 self._report(f"CDP stalled ({exc}); recovering the VieShow page.")
+                await self._ensure_page_visible()
                 try:
                     await self.cdp._send("Page.handleJavaScriptDialog", {"accept": True})  # noqa: SLF001
                     self._report("Accepted the blocking VieShow dialog.")
