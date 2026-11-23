@@ -477,6 +477,28 @@ READ_SEAT_INVENTORY_JS = """
 """
 
 
+# VieShow refuses a seat choice that leaves exactly one empty seat next to a
+# sold seat and shows this SweetAlert. The bot does not re-pick seats; it only
+# tells the user once per run (Discord) so they can fix the seat by hand.
+SEAT_GAP_PATTERN = "不能在您的座位和已售出的座位之間留單個座位"
+READ_SEAT_GAP_POPUP_JS = """
+(() => {
+  const txt = (n) => String((n && (n.innerText || n.textContent)) || "").replace(/\\s+/g, " ").trim();
+  const vis = (n) => {
+    const r = n.getBoundingClientRect();
+    const s = window.getComputedStyle(n);
+    return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
+  };
+  const selectors = ".swal2-popup,.swal2-container,.modal.show,[role='dialog'],.ui-dialog,[class*='popup'],[class*='dialog']";
+  for (const n of document.querySelectorAll(selectors)) {
+    const t = txt(n);
+    if (vis(n) && t.includes("單個座位")) return t.slice(0, 200);
+  }
+  return "";
+})()
+"""
+
+
 CLICK_PRIMARY_CONTINUE_JS = """
 (() => {
   const txt = (n) => String((n && (n.innerText || n.textContent || n.value)) || "").replace(/\\s+/g, " ").trim();
@@ -583,9 +605,30 @@ class VieShowTakeoverV3:
         self._state_changed_at: float | None = None
         self._first_click_at: float | None = None
         self._inflight: dict[str, float] = {}
+        self._alert_callback: Callable[..., Any] | None = None
+        self._alerted: set[str] = set()
 
     def set_status_callback(self, callback: Callable[[str], None]) -> None:
         self._status_callback = callback
+
+    def set_alert_callback(self, callback: Callable[..., Any]) -> None:
+        """Async callback(status, details) used to ask the user for help (Discord)."""
+        self._alert_callback = callback
+
+    async def _alert_once(self, key: str, status: str, details: str) -> bool:
+        """Send one alert per kind per run; never let a notification break the flow."""
+        if key in self._alerted:
+            return False
+        self._alerted.add(key)
+        self._report(f"{status}：{details.splitlines()[0] if details else ''}")
+        if self._alert_callback is None:
+            return False
+        try:
+            await self._alert_callback(status, details)
+        except Exception as exc:
+            self._report(f"提醒送出失敗：{exc}")
+            return False
+        return True
 
     def request_stop(self) -> None:
         self._stop_requested = True
@@ -1321,6 +1364,21 @@ class VieShowTakeoverV3:
                 if await self._click_no_seat_ok_if_present():
                     await self._reload_seat_page()
                     continue
+                if "seat_gap" not in self._alerted:
+                    try:
+                        gap_message = await self.cdp.evaluate(READ_SEAT_GAP_POPUP_JS)
+                    except Exception:
+                        gap_message = ""  # an alert check must never stop the run
+                    if gap_message:
+                        chosen = (await self._read_seat_inventory()).get("selectedSeats") or []
+                        await self._alert_once(
+                            "seat_gap",
+                            "選位被威秀擋下，需要手動處理",
+                            f"威秀提示：{gap_message}\n"
+                            f"目前選的座位：{', '.join(chosen) or '未讀取'}\n"
+                            "機器人不會自己換座位，會繼續按「繼續」。請到控制台按停止，"
+                            "在 Chrome 按 OK、換一個不會留單個空位的座位，再自己按繼續。",
+                        )
 
                 inventory = await self._read_seat_inventory()
                 if not bool(inventory.get("ready")):

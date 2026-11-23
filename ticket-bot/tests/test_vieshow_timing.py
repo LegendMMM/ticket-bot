@@ -362,3 +362,67 @@ async def test_showtime_is_not_clicked_again_while_its_navigation_is_in_flight(m
     monkeypatch.setattr(bot, "_navigation_state", navigation_state)
     assert await bot._run_state_machine() is True
     assert len(clicks) == 1
+
+
+@pytest.mark.asyncio
+async def test_seat_gap_popup_alerts_discord_only_once_per_run(monkeypatch):
+    bot = _bot()
+    bot.event.ticket_count = 1
+    alerts: list[tuple[str, str]] = []
+
+    async def alert(status, details=""):
+        alerts.append((status, details))
+
+    bot.set_alert_callback(alert)
+    seat = {"state": "seat_selection", "url": "https://sales.vscinemas.com.tw/LiveTicketT2/Home/SelectSeats"}
+    pages = iter([seat, seat, seat, {"state": "order_confirm", "url": "https://sales.vscinemas.com.tw/LiveTicketT2/Home/OrderConfirm"}])
+    gap_checks: list[int] = []
+
+    async def ready(timeout):
+        return next(pages)
+
+    async def evaluate(expr):
+        if expr is flow_module.READ_SEAT_GAP_POPUP_JS:
+            gap_checks.append(1)
+            return f"{flow_module.SEAT_GAP_PATTERN} OK"
+        raise AssertionError(expr[:60])
+
+    async def inventory():
+        return {"ready": True, "selectedCount": 1, "availableCount": 10, "selectedSeats": ["C排 28號"]}
+
+    async def no(*_a, **_k):
+        return False
+
+    async def yes(*_a, **_k):
+        return True
+
+    async def fake_sleep(_):
+        return None
+
+    monkeypatch.setattr(bot, "_wait_page_ready", ready)
+    monkeypatch.setattr(bot.cdp, "evaluate", evaluate)
+    monkeypatch.setattr(bot, "_read_seat_inventory", inventory)
+    monkeypatch.setattr(bot, "_click_no_seat_ok_if_present", no)
+    monkeypatch.setattr(bot, "_continue_pending", no)
+    monkeypatch.setattr(bot, "_click_continue_tracked", yes)
+    monkeypatch.setattr(flow_module.asyncio, "sleep", fake_sleep)
+    assert await bot._run_state_machine() is True
+    assert len(alerts) == 1
+    status, details = alerts[0]
+    assert "選位" in status and "C排 28號" in details and flow_module.SEAT_GAP_PATTERN in details
+    assert len(gap_checks) == 1  # once alerted, the page is not even re-checked
+
+
+@pytest.mark.asyncio
+async def test_a_failing_alert_never_breaks_the_flow():
+    bot = _bot()
+    reports: list[str] = []
+    bot.set_status_callback(reports.append)
+
+    async def boom(status, details=""):
+        raise RuntimeError("discord down")
+
+    bot.set_alert_callback(boom)
+    assert await bot._alert_once("seat_gap", "選位被威秀擋下", "詳情") is False
+    assert await bot._alert_once("seat_gap", "選位被威秀擋下", "詳情") is False
+    assert sum("提醒送出失敗" in r for r in reports) == 1

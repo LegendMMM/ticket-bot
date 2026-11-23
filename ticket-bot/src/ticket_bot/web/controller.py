@@ -161,9 +161,25 @@ class RunController:
         if self.task is not None and not self.task.done():
             self.task.cancel()
 
+    async def _send_attention(self, spec: RuntimeSpec, status: str, details: str = "") -> bool:
+        notify = getattr(self.notifications, "notify_attention", None)
+        if notify is None or not getattr(self.notifications, "enabled", True) or not self.notifications.webhook:
+            self.add_log(f"Discord 通知未開啟，沒有送出提醒：{status}")
+            return False
+        try:
+            sent = bool(await notify(spec.event, status=status, details=details))
+        except Exception as exc:
+            self.add_log(f"Discord 提醒送出失敗：{exc}")
+            return False
+        self.add_log(f"已傳 Discord 提醒：{status}" if sent else f"Discord 拒絕這則提醒：{status}")
+        return sent
+
     async def _execute(self, spec: RuntimeSpec) -> None:
         self.bot = self.bot_factory(spec)
         self.bot.set_status_callback(self.add_log)
+        set_alert = getattr(self.bot, "set_alert_callback", None)
+        if callable(set_alert):
+            set_alert(lambda status, details="": self._send_attention(spec, status, details))
         if self.stop_event.is_set():
             return
         success = await (self.bot.watch(interval=spec.watch_interval) if spec.mode == "watch" else self.bot.run())

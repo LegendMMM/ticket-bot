@@ -313,3 +313,48 @@ def test_worker_remembers_the_movie_showtime_page(notifications):
     controller.start(spec())
     controller._worker(spec())
     assert controller.snapshot()["showtime_url"].endswith("movie=HO1")
+
+
+def _service_with_webhook(tmp_path):
+    async def send(**kwargs):
+        return True
+    return NotificationService(tmp_path / ".env", "https://discord.com/api/webhooks/x", send, lambda *args: None)
+
+
+def test_attention_alert_goes_to_discord_when_enabled(tmp_path):
+    sent = []
+
+    async def notify_attention(event, status, details=""):
+        sent.append((status, details))
+        return True
+
+    notifications = _service_with_webhook(tmp_path)
+    notifications.notify_attention = notify_attention
+    controller = RunController(notifications, thread_factory=DeferredThread)
+    assert asyncio.run(controller._send_attention(spec(), "選位被威秀擋下，需要手動處理", "C排 28號")) is True
+    assert sent == [("選位被威秀擋下，需要手動處理", "C排 28號")]
+    assert any("已傳 Discord 提醒" in line for line in controller.snapshot()["logs"])
+
+
+def test_attention_alert_is_only_logged_when_discord_is_off(tmp_path):
+    async def notify_attention(event, status, details=""):
+        raise AssertionError("must not send while notifications are off")
+
+    notifications = _service_with_webhook(tmp_path)
+    notifications.save_preferences({"enabled": False, "mention_user_id": ""})
+    notifications.notify_attention = notify_attention
+    controller = RunController(notifications, thread_factory=DeferredThread)
+    assert asyncio.run(controller._send_attention(spec(), "選位被威秀擋下", "")) is False
+    assert any("Discord 通知未開啟" in line for line in controller.snapshot()["logs"])
+
+
+def test_notify_attention_sends_status_and_details(tmp_path):
+    calls = []
+
+    async def sender(**kwargs):
+        calls.append(kwargs)
+        return True
+
+    service = NotificationService(tmp_path / ".env", "https://discord.com/api/webhooks/x", sender, lambda *a: None)
+    assert asyncio.run(service.notify_attention(spec().event, status="選位被威秀擋下", details="C排 28號")) is True
+    assert calls[0]["status"] == "選位被威秀擋下" and "C排 28號" in calls[0]["details"]

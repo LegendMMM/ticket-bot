@@ -129,6 +129,16 @@ class NotificationService:
                                       url=event.url, status="被威秀阻擋，已停止", platform="vieshow",
                                       mention_user_id=self.mention_user_id, details=request_details))
 
+    async def notify_attention(self, event, status, details="") -> bool:
+        """A run needs a human but keeps going (e.g. VieShow rejected the seat choice)."""
+        webhook = self.webhook
+        if not webhook or not self.enabled:
+            return False
+        request_details = f"指定場次：{event.date_keyword or '目前頁面'}\n{details}".strip()
+        return bool(await self.sender(webhook_url=webhook, event_name=event.name,
+                                      url=event.url, status=status, platform="vieshow",
+                                      mention_user_id=self.mention_user_id, details=request_details))
+
     async def notify_success(self, event, details="") -> bool:
         webhook = self.webhook
         if not webhook or not self.enabled:
