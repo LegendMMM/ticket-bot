@@ -64,7 +64,7 @@ def test_launch_handoff_browser_reports_missing_browser(monkeypatch):
     assert "找不到 Chrome/Edge" in message
 
 
-def test_api_takeover_showtimes_returns_monkeypatched_results(monkeypatch):
+def test_api_takeover_showtimes_returns_monkeypatched_results(monkeypatch, tmp_path):
     monkeypatch.setattr(web_app, "_is_local_port_open", lambda port: True)
     monkeypatch.setattr(
         web_app,
@@ -85,7 +85,7 @@ def test_api_takeover_showtimes_returns_monkeypatched_results(monkeypatch):
         ],
     )
 
-    app = web_app.create_app("config.yaml")
+    app = web_app.create_app(str(tmp_path / "config.yaml"))
     client = app.test_client()
 
     response = client.post(
@@ -104,11 +104,11 @@ def test_api_takeover_showtimes_returns_monkeypatched_results(monkeypatch):
     assert payload["showtimes"][0]["selected"] is True
 
 
-def test_api_start_rejects_missing_takeover_listener(monkeypatch):
+def test_api_start_rejects_missing_takeover_listener(monkeypatch, tmp_path):
     monkeypatch.setattr(web_app, "load_config", lambda path: AppConfig())
     monkeypatch.setattr(web_app, "_is_local_port_open", lambda port: False)
 
-    app = web_app.create_app("config.yaml")
+    app = web_app.create_app(str(tmp_path / "config.yaml"))
     client = app.test_client()
 
     response = client.post(
@@ -124,7 +124,7 @@ def test_api_start_rejects_missing_takeover_listener(monkeypatch):
     assert "接手 Chrome 尚未就緒" in response.get_json()["error"]
 
 
-def test_api_start_applies_takeover_settings(monkeypatch):
+def test_api_start_applies_takeover_settings(monkeypatch, tmp_path):
     captured = {"notifications": []}
 
     async def fake_send_discord(**kwargs):
@@ -167,7 +167,7 @@ def test_api_start_applies_takeover_settings(monkeypatch):
     monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
     monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.VieShowTakeoverV3", DummyTakeoverV3)
 
-    app = web_app.create_app("config.yaml")
+    app = web_app.create_app(str(tmp_path / "config.yaml"))
     client = app.test_client()
 
     response = client.post(
@@ -217,7 +217,7 @@ def test_api_start_applies_takeover_settings(monkeypatch):
     assert status["discord_notification_sent"] is True
 
 
-def test_api_configure_discord_sends_test_without_exposing_url(monkeypatch):
+def test_api_configure_discord_sends_test_without_exposing_url(monkeypatch, tmp_path):
     calls = []
 
     async def fake_send_discord(**kwargs):
@@ -226,7 +226,7 @@ def test_api_configure_discord_sends_test_without_exposing_url(monkeypatch):
 
     monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
     monkeypatch.setattr(web_app, "_persist_discord_webhook_url", lambda *args: None)
-    app = web_app.create_app("config.yaml")
+    app = web_app.create_app(str(tmp_path / "config.yaml"))
     client = app.test_client()
 
     response = client.post(
@@ -242,8 +242,8 @@ def test_api_configure_discord_sends_test_without_exposing_url(monkeypatch):
     assert "webhook_url" not in status
 
 
-def test_api_configure_discord_rejects_non_discord_url():
-    app = web_app.create_app("config.yaml")
+def test_api_configure_discord_rejects_non_discord_url(tmp_path):
+    app = web_app.create_app(str(tmp_path / "config.yaml"))
     client = app.test_client()
 
     response = client.post(
@@ -254,7 +254,7 @@ def test_api_configure_discord_rejects_non_discord_url():
     assert response.status_code == 400
 
 
-def test_discord_configured_after_start_is_used_for_success_notification(monkeypatch):
+def test_discord_configured_after_start_is_used_for_success_notification(monkeypatch, tmp_path):
     notifications = []
     worker_targets = []
 
@@ -289,7 +289,7 @@ def test_discord_configured_after_start_is_used_for_success_notification(monkeyp
     monkeypatch.setattr(web_app, "_persist_discord_webhook_url", lambda *args: None)
     monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.VieShowTakeoverV3", DummyTakeoverV3)
 
-    app = web_app.create_app("config.yaml")
+    app = web_app.create_app(str(tmp_path / "config.yaml"))
     client = app.test_client()
 
     started = client.post(
@@ -346,10 +346,10 @@ def test_create_app_loads_persisted_discord_webhook(tmp_path):
     assert app.test_client().get("/api/status").get_json()["discord_configured"] is True
 
 
-def test_api_launch_handoff_browser_ready(monkeypatch):
+def test_api_launch_handoff_browser_ready(monkeypatch, tmp_path):
     monkeypatch.setattr(web_app, "_is_local_port_open", lambda port: True)
 
-    app = web_app.create_app("config.yaml")
+    app = web_app.create_app(str(tmp_path / "config.yaml"))
     client = app.test_client()
 
     response = client.post("/api/launch-handoff-browser", json={"attach_debug_port": 9222})
