@@ -123,3 +123,89 @@ async def test_each_page_change_logs_how_long_the_step_took(monkeypatch):
     clock[0] = 13.0
     bot._report_step_time("booking_rules", "order_confirm")
     assert reports == ["⏱ 場次 → 訂票規定：0.84 秒", "⏱ 訂票規定 → 付款頁：2.16 秒", "⏱ 從點場次到付款頁共 3.00 秒"]
+
+
+def test_network_requests_after_a_click_count_as_busy(monkeypatch):
+    bot = _bot()
+    clock = [100.0]
+
+    class FakeLoop:
+        def time(self):
+            return clock[0]
+
+    monkeypatch.setattr(flow_module.asyncio, "get_running_loop", lambda: FakeLoop())
+    bot._on_cdp_event({"method": "Network.requestWillBeSent", "params": {"requestId": "old", "type": "XHR"}})
+    clock[0] = 101.0
+    assert bot._requests_in_flight_since(101.0) is False  # started before the click
+    bot._on_cdp_event({"method": "Network.requestWillBeSent", "params": {"requestId": "img", "type": "Image"}})
+    assert bot._requests_in_flight_since(101.0) is False  # images do not count
+    bot._on_cdp_event({"method": "Network.requestWillBeSent", "params": {"requestId": "post", "type": "Document"}})
+    assert bot._requests_in_flight_since(101.0) is True
+    bot._on_cdp_event({"method": "Network.loadingFinished", "params": {"requestId": "post"}})
+    assert bot._requests_in_flight_since(101.0) is False
+    bot._on_cdp_event({"method": "Network.requestWillBeSent", "params": {"requestId": "hang", "type": "Fetch"}})
+    clock[0] = 120.0
+    assert bot._requests_in_flight_since(101.0) is False  # stale request forgotten
+
+
+@pytest.mark.asyncio
+async def test_rules_box_is_scrolled_into_view_before_the_click(monkeypatch):
+    bot = _bot()
+    calls: list[str] = []
+    reads = iter([
+        [{"checked": False, "x": 300, "y": 2400}],  # below the fold
+        [{"checked": False, "x": 300, "y": 400}],   # after scrolling
+        [{"checked": True, "x": 300, "y": 400}],
+    ])
+
+    async def evaluate(expr):
+        if expr is flow_module.SCROLL_CHECKBOX_INTO_VIEW_JS:
+            calls.append("scroll")
+            return True
+        if expr is flow_module.READ_CHECKBOXES_JS:
+            calls.append("read")
+            return next(reads)
+        raise AssertionError(expr)
+
+    async def click(x, y):
+        calls.append(f"click:{x:g},{y:g}")
+
+    async def fake_sleep(_):
+        return None
+
+    monkeypatch.setattr(bot.cdp, "evaluate", evaluate)
+    monkeypatch.setattr(bot, "_move_and_click", click)
+    monkeypatch.setattr(flow_module.asyncio, "sleep", fake_sleep)
+    assert await bot._click_rules_agree() is True
+    assert calls == ["read", "scroll", "read", "click:300,400", "read"]
+
+
+def test_fallback_tick_never_unticks_the_box():
+    js = flow_module.TICK_FIRST_CHECKBOX_JS
+    assert "checked = true" not in js and "dispatchEvent" not in js
+    assert "if (!node.checked) node.click()" in js
+
+
+def test_cdp_engine_hands_protocol_events_to_the_listener():
+    import asyncio
+    import json
+
+    from ticket_bot.browser.cdp_takeover import CDPTakeoverEngine
+
+    class FakeWS:
+        def __init__(self):
+            self.queue = [json.dumps({"method": "Network.requestWillBeSent", "params": {"requestId": "1"}}),
+                          json.dumps({"id": 1, "result": {"ok": True}})]
+
+        async def send_text(self, _text):
+            return None
+
+        async def recv_text(self):
+            return self.queue.pop(0)
+
+    engine = CDPTakeoverEngine()
+    engine._ws = FakeWS()  # noqa: SLF001
+    seen = []
+    engine.event_listener = seen.append
+    assert asyncio.run(engine._send("Runtime.evaluate")) == {"ok": True}  # noqa: SLF001
+    assert seen and seen[0]["method"] == "Network.requestWillBeSent"

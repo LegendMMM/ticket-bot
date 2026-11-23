@@ -194,6 +194,35 @@ READ_CHECKBOXES_JS = """
 """
 
 
+# Bring the first unticked checkbox into the viewport (the rules page is long
+# and the box sits at the bottom; a click at off-screen coordinates misses).
+SCROLL_CHECKBOX_INTO_VIEW_JS = """
+(() => {
+  const boxes = Array.from(document.querySelectorAll("input[type='checkbox']"));
+  const node = boxes.find((n) => !n.checked && n.getBoundingClientRect().width > 0) || null;
+  if (!node) return false;
+  const r = node.getBoundingClientRect();
+  if (r.top < 0 || r.bottom > window.innerHeight || r.left < 0 || r.right > window.innerWidth) {
+    node.scrollIntoView({block: "center", inline: "center"});
+  }
+  return true;
+})()
+"""
+
+# Fallback when the real click missed: a single element click() ticks it and
+# fires the page's own click/change handlers. Never set .checked first; a
+# click on an already-ticked box would untick it again.
+TICK_FIRST_CHECKBOX_JS = """
+(() => {
+  const node = Array.from(document.querySelectorAll("input[type='checkbox']")).find((n) => n.getBoundingClientRect().width > 0)
+    || document.querySelector("input[type='checkbox']");
+  if (!node) return false;
+  if (!node.checked) node.click();
+  return !!node.checked;
+})()
+"""
+
+
 READ_TICKET_SELECTS_JS = """
 (() => {
   const txt = (n) => String((n && (n.innerText || n.textContent || n.value)) || "").replace(/\\s+/g, " ").trim();
@@ -482,6 +511,7 @@ class VieShowTakeoverV3:
         self._nav_seq = 0
         self._state_changed_at: float | None = None
         self._first_click_at: float | None = None
+        self._inflight: dict[str, float] = {}
 
     def set_status_callback(self, callback: Callable[[str], None]) -> None:
         self._status_callback = callback
@@ -739,6 +769,8 @@ class VieShowTakeoverV3:
             return False
         if any(bool(item.get("checked")) for item in checkboxes):
             return True
+        await self.cdp.evaluate(SCROLL_CHECKBOX_INTO_VIEW_JS)
+        checkboxes = list(await self.cdp.evaluate(READ_CHECKBOXES_JS) or []) or checkboxes
 
         first = checkboxes[0]
         try:
@@ -746,24 +778,14 @@ class VieShowTakeoverV3:
             await asyncio.sleep(0.04)
         except Exception:
             pass
-        verify = await self.cdp.evaluate(READ_CHECKBOXES_JS)
-        if any(bool(item.get("checked")) for item in list(verify or [])):
-            self._report("Checked booking agreement checkbox.")
-            return True
+        for _ in range(6):
+            verify = await self.cdp.evaluate(READ_CHECKBOXES_JS)
+            if any(bool(item.get("checked")) for item in list(verify or [])):
+                self._report("Checked booking agreement checkbox.")
+                return True
+            await asyncio.sleep(0.05)
 
-        forced = await self.cdp.evaluate(
-            """
-            (() => {
-              const node = document.querySelector("input[type='checkbox']");
-              if (!node) return false;
-              node.checked = true;
-              node.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-              node.dispatchEvent(new Event('input', { bubbles: true }));
-              node.dispatchEvent(new Event('change', { bubbles: true }));
-              return !!node.checked;
-            })()
-            """
-        )
+        forced = await self.cdp.evaluate(TICK_FIRST_CHECKBOX_JS)
         if bool(forced):
             self._report("Checked booking agreement checkbox by JS fallback.")
             return True
@@ -806,7 +828,27 @@ class VieShowTakeoverV3:
             return "new"
         if probe.get("nav") or probe.get("busy") or str(probe.get("ready")) == "loading":
             return "busy"
+        if self._requests_in_flight_since(self._continue_last_click):
+            return "busy"
         return "idle"
+
+    def _on_cdp_event(self, message: dict[str, Any]) -> None:
+        """Track XHR/fetch/document requests so a pending submit is never re-sent."""
+        method = message.get("method")
+        params = message.get("params") or {}
+        request_id = str(params.get("requestId") or "")
+        if method == "Network.requestWillBeSent" and params.get("type") in {"XHR", "Fetch", "Document"}:
+            self._inflight[request_id] = asyncio.get_running_loop().time()
+        elif method in {"Network.loadingFinished", "Network.loadingFailed"}:
+            self._inflight.pop(request_id, None)
+
+    def _requests_in_flight_since(self, since: float) -> bool:
+        now = asyncio.get_running_loop().time()
+        # Forget requests that never report back (beacons, long polls).
+        for request_id, started in list(self._inflight.items()):
+            if now - started > 15.0:
+                self._inflight.pop(request_id, None)
+        return any(started >= since - 0.05 for started in self._inflight.values())
 
     async def _wait_navigation_start(self, token: str, timeout: float) -> bool:
         """Return as soon as the page starts leaving (or already left); False on timeout."""
@@ -1290,6 +1332,8 @@ class VieShowTakeoverV3:
         self._report(f"Attached tab: {target.url}")
         try:
             await self.cdp._send("Page.enable", {})  # noqa: SLF001
+            self.cdp.event_listener = self._on_cdp_event
+            await self.cdp._send("Network.enable", {})  # noqa: SLF001
         except CDPError:
             pass
         await self._ensure_page_visible()
@@ -1316,6 +1360,8 @@ class VieShowTakeoverV3:
                     self._report(f"Reattached tab: {target.url}")
                     try:
                         await self.cdp._send("Page.enable", {})  # noqa: SLF001
+                        self.cdp.event_listener = self._on_cdp_event
+                        await self.cdp._send("Network.enable", {})  # noqa: SLF001
                     except CDPError:
                         pass
                 self._last_state = ""

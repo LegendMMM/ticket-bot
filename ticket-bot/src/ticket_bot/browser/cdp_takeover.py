@@ -179,6 +179,8 @@ class CDPTakeoverEngine:
         self._pending: dict[int, dict[str, Any]] = {}
         self._command_timeout = max(0.1, float(command_timeout))
         self._auto_accept_dialogs = bool(auto_accept_dialogs)
+        # Called with every protocol event read while waiting for a reply.
+        self.event_listener: Any = None
 
     @property
     def target(self) -> CDPTarget | None:
@@ -274,6 +276,11 @@ class CDPTakeoverEngine:
             if not raw:
                 continue
             response = json.loads(raw)
+            if "method" in response and self.event_listener is not None:
+                try:
+                    self.event_listener(response)
+                except Exception:
+                    pass
             if self._auto_accept_dialogs and response.get("method") == "Page.javascriptDialogOpening":
                 self._next_id += 1
                 await self._ws.send_text(
