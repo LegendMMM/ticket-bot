@@ -33,6 +33,9 @@ KNOBS: tuple[TimingKnob, ...] = (
                "按了繼續但頁面沒有開始換頁、也沒有在載入，多久後重按。", 1.0, 0.2, 5.0),
     TimingKnob("continue_max_wait", "按「繼續」後：換頁中最多等多久",
                "頁面已經在換頁或載入時，最多等多久才允許再按一次。", 2.0, 0.5, 10.0),
+    TimingKnob("soldout_retry", "票種頁售完：重按「繼續」間隔",
+               "按了繼續跳出「座位不足」時，從上一次按繼續算起，多久再按一次。"
+               "越短越快搶到釋出的票，但送給威秀的請求也越多。", 1.0, 0.5, 30.0),
     TimingKnob("seat_refresh", "座位頁：沒空位時重整間隔",
                "座位頁沒有可選的位子時，重整後等多久再看。", 1.0, 0.5, 30.0),
     TimingKnob("site_error_backoff", "威秀錯誤頁：第一次等待",
@@ -50,6 +53,7 @@ class VieShowTiming:
     rules_retry: float = 0.1
     continue_no_nav: float = 1.0
     continue_max_wait: float = 2.0
+    soldout_retry: float = 1.0
     seat_refresh: float = 1.0
     site_error_backoff: float = 5.0
 

@@ -6,6 +6,7 @@ The original factory and endpoint names remain compatible with the CLI.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import os
 from pathlib import Path
 import subprocess as subprocess
@@ -296,6 +297,20 @@ def create_app(config_path: str = "config.yaml", *, controller_factory=RunContro
             return jsonify(error=f"接手 Chrome 尚未就緒，請先開啟 127.0.0.1:{port} 的接手瀏覽器"), 400
         webhook = str(data.get("discord_webhook_url") or notifications.webhook
                       or cfg.notifications.discord.webhook_url or "").strip()
+        job_controller = current_job.controller  # the callback runs outside this request
+        run_settings = dict(data)
+
+        def remember_ticket_page(url: str, info: dict) -> None:
+            when = " ".join(part for part in (str(info.get("date") or ""), str(info.get("time") or "")) if part)
+            case, created = cases.save_ticket_page({
+                "ticket_url": url, "settings": run_settings, "showtime_text": when,
+                "movie_title": info.get("movie", ""), "cinema_name": info.get("cinema", ""),
+                "page_url": info.get("showtime_url", ""),
+            })
+            job_controller.add_log(f"已把票種頁存成案件：{case['name']}" if created
+                                   else f"這個票種頁已經存過案件（{case['name']}），不重複新增。")
+
+        spec = dataclasses.replace(spec, on_ticket_page=remember_ticket_page)
         try:
             with registry.lock:
                 registry.check_port(current_job, port)
@@ -318,8 +333,8 @@ def create_app(config_path: str = "config.yaml", *, controller_factory=RunContro
     @app.post("/api/navigate")
     def navigate_browser():
         url = str(payload().get("url") or "").strip()
-        if not browser.is_showtime_page_url(url):
-            raise ValueError("只能前往威秀的電影場次頁")
+        if not (browser.is_showtime_page_url(url) or browser.is_ticket_page_url(url)):
+            raise ValueError("只能前往威秀的電影場次頁或票種頁")
         if controller.snapshot()["running"]:
             return jsonify(error="任務執行中，請先停止再切換場次頁"), 409
         port = registry.browser_port(current_job)

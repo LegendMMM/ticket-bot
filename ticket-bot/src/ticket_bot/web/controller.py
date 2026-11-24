@@ -180,6 +180,10 @@ class RunController:
         set_alert = getattr(self.bot, "set_alert_callback", None)
         if callable(set_alert):
             set_alert(lambda status, details="": self._send_attention(spec, status, details))
+        set_ticket_page = getattr(self.bot, "set_ticket_page_callback", None)
+        on_ticket_page = getattr(spec, "on_ticket_page", None)
+        if callable(set_ticket_page) and callable(on_ticket_page):
+            set_ticket_page(on_ticket_page)
         if self.stop_event.is_set():
             return
         success = await (self.bot.watch(interval=spec.watch_interval) if spec.mode == "watch" else self.bot.run())

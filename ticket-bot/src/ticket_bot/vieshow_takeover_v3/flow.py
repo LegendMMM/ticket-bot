@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 import json
+import re
 import logging
 from typing import Any, Callable
 
@@ -60,7 +61,17 @@ READ_NAV_PROBE_JS = """
           busy: asyncPostBack || !!jq, ready: String(document.readyState || ""), href: String(location.href || "")};
 })()
 """
+# VieShow runs several copies of the same booking app: the showtime/rules
+# pages on /vsTicketing/, /vsTicketingSP3/ (special screenings), ... and the
+# ticket/seat/payment pages on /VieShowTicketT2/, /VieShowTicketD4/, /LiveTicketT2/.
+_SHOWTIME_SITE = r"/vsticketing[a-z0-9]{0,8}/"
+_SHOWTIME_PAGE = re.compile(_SHOWTIME_SITE + r"ticketing/ticket\.aspx")
+_BOOKING_PAGE = re.compile(_SHOWTIME_SITE + r"ticketing/booking\.aspx")
+_ERROR_PAGE = re.compile(_SHOWTIME_SITE + r"error\.html")
+_SALES_PAGE = re.compile(r"/(?:vieshow|live)ticket[a-z0-9]{1,4}/")
 CONTINUE_MAX_CLICKS_PER_PAGE = 0  # 0 = unlimited (keep retrying until seats appear)
+CHANGE_SETTLE_MAX_SECONDS = 1.0  # never wait longer than the old swallowed-click retry
+NO_SEAT_POPUP_CLOSE_SECONDS = 1.0  # an answered "no seats" popup is gone well within this
 
 
 READ_PAGE_STATE_JS = """
@@ -90,20 +101,23 @@ READ_PAGE_STATE_JS = """
   }
   if (blockedReason) state = "blocked";
   else if (loginUser && loginPassword) state = "login_required";
-  else if (/\\/(?:VieShow|Live)TicketT2\\/Home\\/OrderConfirm/i.test(url) || /(OrderConfirm|\\u8acb\\u9078\\u64c7\\u4ed8\\u6b3e\\u65b9\\u5f0f)/i.test(txt)) state = "order_confirm";
-  else if (/\\/(?:VieShow|Live)TicketT2\\/Home\\/SelectSeats/i.test(url) || /(screen|seat|\\u9078\\u64c7\\u5ea7\\u4f4d)/i.test(txt)) state = "seat_selection";
-  else if (/\\/(?:VieShow|Live)TicketT2\\//i.test(url) || /(ticket|\\u4e00\\u822c\\u7968\\u7a2e|\\u5168\\u7968)/i.test(txt)) state = "ticket_type";
-  else if (/\\/vsTicketing\\/ticketing\\/booking\\.aspx/i.test(url)) {
+  else if (/\\/(?:VieShow|Live)Ticket[A-Za-z0-9]{1,4}\\/Home\\/OrderConfirm/i.test(url) || /(OrderConfirm|\\u8acb\\u9078\\u64c7\\u4ed8\\u6b3e\\u65b9\\u5f0f)/i.test(txt)) state = "order_confirm";
+  else if (/\\/(?:VieShow|Live)Ticket[A-Za-z0-9]{1,4}\\/Home\\/SelectSeats/i.test(url) || /(screen|seat|\\u9078\\u64c7\\u5ea7\\u4f4d)/i.test(txt)) state = "seat_selection";
+  else if (/\\/(?:VieShow|Live)Ticket[A-Za-z0-9]{1,4}\\//i.test(url) || /(ticket|\\u4e00\\u822c\\u7968\\u7a2e|\\u5168\\u7968)/i.test(txt)) state = "ticket_type";
+  else if (/\\/vsTicketing[A-Za-z0-9]{0,8}\\/ticketing\\/booking\\.aspx/i.test(url)) {
     const hasRules = /(\\u8a02\\u7968\\u53ca\\u53d6\\u7968\\u898f\\u5b9a|\\u9000\\u63db\\u7968\\u898f\\u5b9a)/.test(txt) ||
       !!document.querySelector("input[type='checkbox']");
     state = hasRules ? "booking_rules" : "booking_option";
-  } else if (/\\/vsTicketing\\/ticketing\\/ticket\\.aspx/i.test(url)) state = "ticket_showtime";
+  } else if (/\\/vsTicketing[A-Za-z0-9]{0,8}\\/ticketing\\/ticket\\.aspx/i.test(url)) state = "ticket_showtime";
   return {
     state,
     url,
     blockedReason,
     readyState: String(document.readyState || ""),
-    hasBusyOverlay: Array.from(document.querySelectorAll(".loading,.loader,.spinner,.blockUI,[aria-busy='true'],.swal2-container")).some(vis),
+    // A SweetAlert popup ("no seats", "single seat gap") is an answer, not
+    // loading: counting it as busy made every sold-out retry sit out the
+    // continue timeouts (~3 s a round) before the popup was even read.
+    hasBusyOverlay: Array.from(document.querySelectorAll(".loading,.loader,.spinner,.blockUI,[aria-busy='true']")).some(vis),
   };
 })()
 """
@@ -245,6 +259,59 @@ TICK_FIRST_CHECKBOX_JS = """
   if (!node) return false;
   if (!node.checked) node.click();
   return !!node.checked;
+})()
+"""
+
+
+READ_SHOWTIME_CONTEXT_JS = """
+(path) => {
+  // Movie, cinema and date of the showtime about to be clicked, for naming
+  // the ticket-page case. The date heading shares the showtime's <section>.
+  const txt = (n) => String((n && (n.innerText || n.textContent)) || "").replace(/\\s+/g, " ").trim();
+  const el = path ? document.querySelector(path) : null;
+  const section = el ? el.closest("section") : null;
+  const m = section ? txt(section).match(/(\\d{4})\\s*\\u5e74\\s*(\\d{1,2})\\s*\\u6708\\s*(\\d{1,2})\\s*\\u65e5/) : null;
+  const params = new URLSearchParams(location.search);
+  const movie = params.get("movie") || "";
+  const cinema = params.get("cinema") || "";
+  const link = movie ? Array.from(document.querySelectorAll("a[href]")).find((a) => (a.getAttribute("href") || "").includes("movie=" + movie) && txt(a)) : null;
+  const option = cinema ? Array.from(document.querySelectorAll("option")).find((o) => o.value === cinema) : null;
+  return {date: m ? (Number(m[2]) + "/" + Number(m[3])) : "", movie: link ? txt(link) : "", cinema: option ? txt(option) : ""};
+}
+"""
+
+
+READ_TICKET_PAGE_MOVIE_JS = """
+(() => {
+  // On the ticket page the movie title is the first <h3> above 「選擇電影票」.
+  const txt = (n) => String((n && (n.innerText || n.textContent)) || "").replace(/\\s+/g, " ").trim();
+  const marker = Array.from(document.querySelectorAll("h2")).find((h) => /\\u9078\\u64c7\\u96fb\\u5f71\\u7968/.test(txt(h)));
+  for (const h of document.querySelectorAll("h3")) {
+    if (h.closest(".modal")) continue;
+    if (marker && !(h.compareDocumentPosition(marker) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
+    if (txt(h)) return txt(h).slice(0, 120);
+  }
+  return "";
+})()
+"""
+
+
+OPEN_GENERAL_TICKET_SECTION_JS = """
+(() => {
+  // Bootstrap 3 accordion: <a href="#collapse-N" data-toggle="collapse"> and
+  // the panel gets class "in" while open. Only ever open it, never close it.
+  const txt = (n) => String((n && (n.innerText || n.textContent)) || "").replace(/\\s+/g, " ").trim();
+  const heads = Array.from(document.querySelectorAll("[data-toggle='collapse'],[data-bs-toggle='collapse'],a[href^='#collapse']"));
+  const head = heads.find((a) => /(\\u4e00\\u822c\\u7968\\u7a2e|general ticket)/i.test(txt(a)));
+  if (!head) return {found: false};
+  const target = head.getAttribute("href") || head.getAttribute("data-target") || head.getAttribute("data-bs-target") || "";
+  const panel = /^#[\\w-]+$/.test(target) ? document.querySelector(target) : null;
+  const open = panel
+    ? (panel.classList.contains("in") || panel.classList.contains("show") || panel.classList.contains("collapsing"))
+    : head.getAttribute("aria-expanded") === "true";
+  if (open) return {found: true, open: true};
+  head.click();
+  return {found: true, open: false, clicked: true};
 })()
 """
 
@@ -401,7 +468,16 @@ READ_NO_SEAT_OK_BUTTON_JS = """
   };
   const noSeatPattern = /(\\u5ea7\\u4f4d\\u6578\\u4e0d\\u8db3|\\u53ef\\u9078\\u64c7\\u7684\\u5ea7\\u4f4d\\u6578\\u4e0d\\u8db3|\\u8acb\\u9078\\u64c7\\u5176\\u4ed6\\u5834\\u6b21|\\u5ea7\\u4f4d\\u5df2\\u6eff|\\u5df2\\u6eff\\u5ea7|not enough seats?|insufficient seats?|no seats? available|sold out|fully booked)/i;
   const dialogSelectors = ".swal2-popup,.swal2-container,.modal.show,[role='dialog'],.ui-dialog,[class*='popup'],[class*='dialog']";
-  const scope = Array.from(document.querySelectorAll(dialogSelectors)).find((n) => vis(n) && noSeatPattern.test(txt(n)));
+  // A SweetAlert fading out after our OK is already answered; do not click it
+  // again. VieShow's SweetAlert 2 (v6) drops "swal2-in" from its container
+  // while closing (the empty container itself stays on the page); newer
+  // versions add swal2-hide / swal2-backdrop-hide instead.
+  const closing = (n) => {
+    if (n.closest(".swal2-hide,.swal2-backdrop-hide")) return true;
+    const box = n.closest(".swal2-container.swal2-fade");
+    return !!box && !box.classList.contains("swal2-in");
+  };
+  const scope = Array.from(document.querySelectorAll(dialogSelectors)).find((n) => vis(n) && !closing(n) && noSeatPattern.test(txt(n)));
   if (!scope) return null;
 
   let best = null;
@@ -604,6 +680,14 @@ class VieShowTakeoverV3:
         self._nav_seq = 0
         self._state_changed_at: float | None = None
         self._first_click_at: float | None = None
+        self._qty_changed_at: float | None = None
+        self._rules_ticked_at: float | None = None
+        self._no_seat_at: float | None = None
+        self._no_seat_ok_at = 0.0
+        self._picked_showtime: dict[str, Any] = {}
+        self._ticket_page_callback: Callable[[str, dict[str, Any]], Any] | None = None
+        self._ticket_pages_seen: set[str] = set()
+        self._continue_sent_at = 0.0
         self._inflight: dict[str, float] = {}
         self._alert_callback: Callable[..., Any] | None = None
         self._alerted: set[str] = set()
@@ -656,24 +740,29 @@ class VieShowTakeoverV3:
             return "blocked"
         # VieShow's ASP.NET error page (customErrors redirect), e.g.
         # /vsTicketing/error.html?aspxerrorpath=/vsTicketing/ticketing/ticket.aspx
-        if "aspxerrorpath=" in lower or "/vsticketing/error.html" in lower or "/home/error" in lower:
+        if "aspxerrorpath=" in lower or _ERROR_PAGE.search(lower) or "/home/error" in lower:
             return "site_error"
         # OrderConfirm means the seats are already held. Guests see an iShow
         # login form here, but that is the hand-off point, not a login step:
         # never treat it as login_required (which would report failure and,
         # with credentials configured, auto-submit a login on the payment page).
-        if "/vieshowtickett2/home/orderconfirm" in lower or "/livetickett2/home/orderconfirm" in lower:
+        if _SALES_PAGE.search(lower) and "/home/orderconfirm" in lower:
             return "order_confirm"
         if js_state == "login_required":
             return "login_required"
-        if "/vsticketing/ticketing/ticket.aspx" in lower:
+        if _SHOWTIME_PAGE.search(lower):
             return "ticket_showtime"
-        if "/vsticketing/ticketing/booking.aspx" in lower:
+        if _BOOKING_PAGE.search(lower):
             return js_state if js_state in {"booking_rules", "booking_option"} else "booking_option"
-        if "/vieshowtickett2/home/selectseats" in lower or "/livetickett2/home/selectseats" in lower:
+        if _SALES_PAGE.search(lower) and "/home/selectseats" in lower:
             return "seat_selection"
-        if "/vieshowtickett2/" in lower or "/livetickett2/" in lower:
+        if _SALES_PAGE.search(lower):
             return "ticket_type"
+        if "://www.vscinemas.com.tw/order" in lower:
+            # Hand-off hop between booking.aspx and the sales site. Its text
+            # can read like the ticket page, but nothing on it may be clicked:
+            # wait for the real page instead of pressing a look-alike button.
+            return "unknown"
         return js_state or "unknown"
 
     async def _login_ishow(self) -> bool:
@@ -811,6 +900,11 @@ class VieShowTakeoverV3:
             return False
 
     async def _click_no_seat_ok_if_present(self) -> bool:
+        now = asyncio.get_running_loop().time()
+        if self._no_seat_ok_at > self._continue_sent_at and now - self._no_seat_ok_at < NO_SEAT_POPUP_CLOSE_SECONDS:
+            # Already answered this popup; it is only fading out (VieShow keeps
+            # it on screen ~0.2 s after OK). A new one needs a new continue.
+            return False
         payload = await self.cdp.evaluate(READ_NO_SEAT_OK_BUTTON_JS)
         if isinstance(payload, dict) and "x" in payload and "y" in payload:
             await self._move_and_click(float(payload["x"]), float(payload["y"]), str(payload.get("path") or ""))
@@ -818,6 +912,7 @@ class VieShowTakeoverV3:
             # The server already answered "no seats", so the next continue
             # click does not need to wait for a navigation that won't come.
             self._continue_last_click = 0.0
+            self._no_seat_at = self._no_seat_ok_at = asyncio.get_running_loop().time()
             return True
         return False
 
@@ -875,9 +970,35 @@ class VieShowTakeoverV3:
         if target.get("unavailable"):
             self._report(f"場次 {target.get('text')} 目前只顯示售完／未開放提示，重新整理等待釋票。")
             return False
+        try:
+            context = await self.cdp.evaluate(f"({READ_SHOWTIME_CONTEXT_JS})({json.dumps(str(target.get('path') or ''))})")
+        except Exception:
+            context = None  # naming the saved case must never block the click
+        self._picked_showtime = {**(context if isinstance(context, dict) else {}),
+                                 "time": str(target.get("text") or "").strip(), "showtime_url": self._showtime_url}
         await self._move_and_click(float(target["x"]), float(target["y"]), str(target.get("path") or ""))
         self._report(f"Clicked showtime: {target.get('text') or '(unknown)'}")
         return True
+
+    def set_ticket_page_callback(self, callback: Callable[[str, dict[str, Any]], Any] | None) -> None:
+        """Called once per ticket page (票種頁) reached in this run, with its URL."""
+        self._ticket_page_callback = callback
+
+    async def _remember_ticket_page(self, url: str) -> None:
+        clean = url.split("#", 1)[0]
+        if not self._ticket_page_callback or "txtsessionid=" not in clean.lower() or clean in self._ticket_pages_seen:
+            return
+        self._ticket_pages_seen.add(clean)
+        info = dict(self._picked_showtime or {})
+        if not info.get("movie"):
+            try:
+                info["movie"] = str(await self.cdp.evaluate(READ_TICKET_PAGE_MOVIE_JS) or "")
+            except Exception:
+                pass
+        try:
+            self._ticket_page_callback(clean, info)
+        except Exception as exc:  # saving a case must never stop the booking
+            self._report(f"票種頁沒有存成案件：{exc}")
 
     async def _click_booking_option_top(self) -> bool:
         clicked = await self._click_button(
@@ -909,6 +1030,7 @@ class VieShowTakeoverV3:
         if any(bool(item.get("checked")) for item in checkboxes):
             return True
         first = checkboxes[0]
+        self._rules_ticked_at = asyncio.get_running_loop().time()
         try:
             await self._move_and_click(float(first["x"]), float(first["y"]), str(first.get("path") or ""))
             await asyncio.sleep(0.04)
@@ -925,6 +1047,7 @@ class VieShowTakeoverV3:
         if bool(forced):
             self._report("Checked booking agreement checkbox by JS fallback.")
             return True
+        self._rules_ticked_at = None
         self._report("規定勾選框還沒勾到，稍後重勾（不會先按繼續）。")
         return False
 
@@ -1071,6 +1194,7 @@ class VieShowTakeoverV3:
                     self._continue_exhausted_reported = False
                 self._continue_clicks += 1
                 self._continue_last_click = asyncio.get_running_loop().time()
+                self._continue_sent_at = self._continue_last_click
                 return True
             await asyncio.sleep(pause)
         return False
@@ -1150,7 +1274,8 @@ class VieShowTakeoverV3:
 
     async def _click_rules_continue(self) -> bool:
         await self.cdp.evaluate("window.scrollTo(0, document.body.scrollHeight); true;")
-        if await self._click_continue_tracked(tries=20, pause=0.05):
+        ticked_at, self._rules_ticked_at = self._rules_ticked_at, None
+        if await self._continue_after_change(ticked_at, "勾規定", tries=20, pause=0.05):
             return True
         self._report("Rules continue button not ready.")
         return False
@@ -1173,8 +1298,11 @@ class VieShowTakeoverV3:
         return bool(changed)
 
     async def _select_general_full_ticket_count(self) -> bool:
-        await self._click_button(["general", "ticket", "\u4e00\u822c\u7968\u7a2e"], prefer_top=True)
-        await asyncio.sleep(0.02)
+        # The \u300c\u4e00\u822c\u7968\u7a2e\u300d header is a collapse toggle: clicking it blindly closes
+        # the section when it is already open (e.g. starting on the ticket page).
+        opened = await self.cdp.evaluate(OPEN_GENERAL_TICKET_SECTION_JS)
+        if isinstance(opened, dict) and opened.get("clicked"):
+            await asyncio.sleep(0.05)
 
         selects = list(await self.cdp.evaluate(READ_TICKET_SELECTS_JS) or [])
         if not selects:
@@ -1246,14 +1374,59 @@ class VieShowTakeoverV3:
             self._ticket_qty_ready = True
             return True
 
+        changed_at = asyncio.get_running_loop().time()
         changed = await self._set_select_index(dom_index, target_index)
         if not changed:
             self._report("Failed to set full ticket quantity.")
             return False
 
         self._ticket_qty_ready = True
+        self._qty_changed_at = changed_at
         self._report(f"Selected full ticket quantity: {desired_count}")
         return True
+
+    async def _settle_after_change(self, since: float) -> float:
+        """Wait for the page to finish reacting to our last change.
+
+        Changing the quantity, ticking the rules box or picking seats makes
+        VieShow update the order (a request plus, sometimes, a loading
+        overlay). A continue click sent during that is swallowed, and the
+        retry only comes ``timing.continue_no_nav`` later, so wait for exactly
+        that reaction and no longer. Only requests started by the change
+        count, so an older long poll never holds us up. Returns the seconds
+        spent waiting.
+        """
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        deadline = started + CHANGE_SETTLE_MAX_SECONDS
+        await asyncio.sleep(0.03)  # let the change handler send its request
+        while not self._stop_requested and loop.time() < deadline:
+            # Always talk to Chrome first: the CDP connection only reads its
+            # events (e.g. "request finished") while a command is in flight,
+            # so polling the request table alone would never see it finish.
+            try:
+                info = await self._read_state()
+            except Exception:
+                info = {}
+            if not self._requests_in_flight_since(since) and not bool((info or {}).get("hasBusyOverlay")):
+                break
+            await asyncio.sleep(0.02)
+        return loop.time() - started
+
+    async def _sleep_unless_stopped(self, seconds: float) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, seconds)
+        while not self._stop_requested and loop.time() < deadline:
+            await asyncio.sleep(min(0.1, deadline - loop.time()))
+
+    async def _continue_after_change(self, since: float | None, what: str, **click_options: Any) -> bool:
+        """Press continue once the page has reacted to the change made at ``since``."""
+        waited = await self._settle_after_change(since) if since is not None else 0.0
+        clicked = await self._click_continue_tracked(**click_options)
+        if clicked and since is not None:
+            gap = asyncio.get_running_loop().time() - since
+            self._report(f"⏱ {what} → 按繼續：{gap:.2f} 秒（等頁面反應 {waited:.2f} 秒）")
+        return clicked
 
     async def _run_state_machine(self) -> bool:
         while not self._stop_requested:
@@ -1263,6 +1436,17 @@ class VieShowTakeoverV3:
             url = str(info.get("url") or "")
             self._current_url = url
             state = self._state_from_url(url, str(info.get("state") or "unknown"))
+
+            # VieShow answers a sold-out continue with a "no seats" popup on the
+            # same page. Handle it the moment it shows instead of first sitting
+            # out the "continue is pending" wait below.
+            if (state in {"ticket_type", "seat_selection"} and self._continue_clicks
+                    and url == self._continue_url and await self._click_no_seat_ok_if_present()):
+                if state == "seat_selection":
+                    await self._reload_seat_page()
+                else:
+                    await asyncio.sleep(0.02)
+                continue
 
             # Bug fix: do not re-click "continue" while the page is navigating.
             # Skip the whole branch so a half-loaded seat map is not mistaken
@@ -1347,6 +1531,9 @@ class VieShowTakeoverV3:
                 continue
 
             if state == "ticket_type":
+                # Checked every round: the page first lands on a bare URL and
+                # only then settles on the one with txtSessionId.
+                await self._remember_ticket_page(url)
                 if await self._click_no_seat_ok_if_present():
                     await asyncio.sleep(0.02)
                     continue
@@ -1355,7 +1542,17 @@ class VieShowTakeoverV3:
                 if not done:
                     done = await self._select_general_full_ticket_count()
                 if done:
-                    if not await self._click_continue_tracked():
+                    changed_at, self._qty_changed_at = self._qty_changed_at, None
+                    if self._no_seat_at is not None:
+                        # Sold out: re-press on a steady beat counted from the
+                        # last press, not "as fast as the popup comes back".
+                        self._no_seat_at = None
+                        await self._sleep_unless_stopped(
+                            self._continue_sent_at + self.timing.soldout_retry - asyncio.get_running_loop().time()
+                        )
+                        if self._stop_requested:
+                            break
+                    if not await self._continue_after_change(changed_at, "選數量"):
                         self._report("Ticket type page: continue button not clickable yet.")
                 await asyncio.sleep(0.05)
                 continue
@@ -1394,7 +1591,9 @@ class VieShowTakeoverV3:
                 required = max(1, int(self.event.ticket_count or 1))
                 selected_count = int(inventory.get("selectedCount") or 0)
                 available_count = int(inventory.get("availableCount") or 0)
+                seats_picked_at = None
                 if selected_count < required and selected_count + available_count >= required:
+                    seats_picked_at = asyncio.get_running_loop().time()
                     await self._select_available_seats(inventory, required - selected_count)
                     inventory = await self._read_seat_inventory()
                     selected_count = int(inventory.get("selectedCount") or 0)
@@ -1408,7 +1607,7 @@ class VieShowTakeoverV3:
                     f"座位頁已選數量：{selected_count}\n"
                     f"選取座位：{', '.join(inventory.get('selectedSeats') or []) or '未讀取座號，請查看原瀏覽器'}"
                 )
-                if not await self._click_continue_tracked():
+                if not await self._continue_after_change(seats_picked_at, "選座位"):
                     self._report("Seat page: continue button not clickable yet.")
                 await asyncio.sleep(0.05)
                 continue
@@ -1475,7 +1674,11 @@ class VieShowTakeoverV3:
         if not previous or started is None:
             return
         label = lambda key: STATE_LABEL.get(key, key)  # noqa: E731
-        self._report(f"⏱ {label(previous)} → {label(state)}：{now - started:.2f} 秒")
+        line = f"⏱ {label(previous)} → {label(state)}：{now - started:.2f} 秒"
+        if previous == "ticket_type" and self._continue_last_click > 0:
+            # How long VieShow took to answer the last continue click.
+            line += f"（最後一次按繼續後 {now - self._continue_last_click:.2f} 秒換頁）"
+        self._report(line)
         if state == "order_confirm" and self._first_click_at is not None:
             self._report(f"⏱ 從點場次到付款頁共 {now - self._first_click_at:.2f} 秒")
 

@@ -270,7 +270,9 @@
     const item = cases.find((entry) => entry.id === $("saved_case").value);
     if (!item) { $("case-detail").textContent = ""; return; }
     const place = [item.cinema_name, item.movie_title].filter(Boolean).join(" · ");
-    $("case-detail").textContent = item.page_url
+    $("case-detail").textContent = item.ticket_url
+      ? `票種頁直達：套用後 Chrome 直接打開${place ? `「${place}」` : "這一場"}${item.showtime_text ? ` ${item.showtime_text}` : ""} 的選票種頁，開始後從選張數開始刷。`
+      : item.page_url
       ? `套用後 Chrome 會前往：${place || "這個案件的場次頁"}`
       : "這個案件是舊的，沒有存場次頁網址，套用只會改設定。請在 Chrome 打開場次頁後重新存一次。";
   }
@@ -282,6 +284,15 @@
     applySettings(values);
     setRememberedShowtime(String(item.selected_showtime_value || values.selected_showtime_value || ""), "案件");
     scheduleSave();
+    if (item.ticket_url) {
+      // 票種頁直達：不用抓場次，Chrome 直接打開這一場的選票種頁。
+      if (!chromeOpen()) await launchChrome();
+      await api("/api/navigate", "POST", {url: item.ticket_url});
+      showtimeFresh = false;  // 場次清單跟這一頁無關，開始時不用再選場次
+      $("showtime-hint").textContent = `已打開票種頁${item.showtime_text ? `（${item.showtime_text}）` : ""}，按開始就從選張數開始刷。`;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      return item;
+    }
     if (!item.page_url) {
       toast("這個案件沒有存場次頁網址，只套用了設定。", true);
       return item;

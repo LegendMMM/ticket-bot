@@ -1,6 +1,7 @@
 """Normalize console input into an isolated run, following the ShowTimes runtime boundary."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -104,6 +105,9 @@ class RuntimeSpec:
     mode: str
     watch_interval: float
     timing: VieShowTiming = field(default_factory=VieShowTiming)
+    # Called with (ticket page URL, {movie, date, time, cinema, showtime_url})
+    # the first time a run reaches each ticket page; the console saves a case.
+    on_ticket_page: Callable[[str, dict], None] | None = field(default=None, repr=False)
 
 
 def build_runtime_objects(data: dict, base: AppConfig | None = None) -> RuntimeSpec:

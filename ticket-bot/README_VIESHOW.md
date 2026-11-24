@@ -11,6 +11,26 @@
 控制台：http://127.0.0.1:5000 。威秀沿用 CDP 9222 與既有
 `%LOCALAPPDATA%\ticket-bot\chrome-debug-profile`；秀泰維持獨立的 5050 / 9333。
 
+### macOS
+
+需要 Python 3.11 以上（`brew install python@3.12`）與 Google Chrome（放在「應用程式」）。
+
+```bash
+git clone https://github.com/LegendMMM/ticket-bot.git
+cd ticket-bot/ticket-bot
+./start_web.sh        # 第一次會建立 .venv 並安裝，之後直接啟動
+```
+
+- Chrome 會從 `/Applications/Google Chrome.app` 自動找到；裝在別處時設
+  `BROWSER_EXECUTABLE_PATH` 指到 `…/Contents/MacOS/Google Chrome`。
+- 每個任務的 Chrome 設定檔放在 `~/Library/Application Support/ticket-bot/`，
+  登入狀態不會跟著 git 搬，Mac 上要各自重新登入威秀。
+- 設定、案件、Discord（`vieshow.settings.local.json`、`vieshow.cases.local.json`、
+  `vieshow-discord.local.json`）不在 git 裡，要的話自己複製到同一個資料夾；
+  Discord 檔裡有 webhook，等同密碼，別放到公開的地方。
+- 5000 埠被占用時，多半是 macOS 的「AirPlay 接收器」，可在
+  系統設定 › 一般 › AirDrop 與接力 關掉。
+
 ## 操作
 
 ### 多開任務

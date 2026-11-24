@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from ticket_bot.config import AppConfig
 from ticket_bot.web import app as web_app
 
@@ -398,3 +400,102 @@ def test_saved_case_rejects_nested_values(tmp_path, monkeypatch):
     client = web_app.create_app(str(config_path)).test_client()
     response = client.post("/api/cases", json={"settings": {"ticket_count": {"bad": 1}}})
     assert response.status_code == 400
+
+
+def test_showtime_page_url_accepts_special_screening_sites():
+    from ticket_bot.web.browser import is_showtime_page_url
+
+    assert is_showtime_page_url("https://www.vscinemas.com.tw/vsTicketingSP3/ticketing/ticket.aspx?cinema=34|TX&movie=HO00018250")
+    assert is_showtime_page_url("https://www.vscinemas.com.tw/vsTicketing/ticketing/ticket.aspx?cinema=1|TP&movie=HO1")
+    assert not is_showtime_page_url("https://www.vscinemas.com.tw/vsTicketingSP3/ticketing/ticket.aspx")  # no movie
+    assert not is_showtime_page_url("https://evil.example/vsTicketingSP3/ticketing/ticket.aspx?movie=1")
+    assert not is_showtime_page_url("https://www.vscinemas.com.tw/vsTicketing/../x/ticketing/ticket.aspx?movie=1")
+
+
+def test_ticket_page_url_and_identity():
+    from ticket_bot.web.browser import is_ticket_page_url, ticket_page_key
+
+    url = "https://sales.vscinemas.com.tw/VieShowTicketT2/?agree=on&cinemacode=1&txtSessionId=1889380"
+    assert is_ticket_page_url(url)
+    assert is_ticket_page_url("https://sales.vscinemas.com.tw/VieShowTicketD4/?cinemacode=34&txtSessionId=77")
+    assert not is_ticket_page_url("https://sales.vscinemas.com.tw/VieShowTicketT2/Home/SelectSeats")
+    assert not is_ticket_page_url("https://evil.example/VieShowTicketT2/?txtSessionId=1")
+    # Same showtime, other params in another order: same identity.
+    assert ticket_page_key(url) == ticket_page_key(
+        "https://sales.vscinemas.com.tw/VieShowTicketT2/?txtSessionId=1889380&cinemacode=1")
+    assert ticket_page_key(url) != ticket_page_key(url.replace("1889380", "1889381"))
+
+
+def test_ticket_page_case_is_saved_once(tmp_path):
+    from ticket_bot.web.storage import CaseStore
+
+    store = CaseStore(tmp_path / "cases.json")
+    data = {"ticket_url": "https://sales.vscinemas.com.tw/VieShowTicketT2/?agree=on&cinemacode=1&txtSessionId=1889380",
+            "settings": {"ticket_count": "2", "ticket_type": "full", "attach_debug_port": 9400, "ishow_password": "x"},
+            "showtime_text": "11/24 20:50", "movie_title": "(數位)黑球", "cinema_name": "台北信義威秀影城",
+            "page_url": "https://www.vscinemas.com.tw/vsTicketing/ticketing/ticket.aspx?cinema=1|TP&movie=HO00018075"}
+    case, created = store.save_ticket_page(data)
+    assert created is True
+    assert case["name"] == "(數位)黑球 · 11/24 20:50 · 2 張 · 票種頁直達"
+    assert case["settings"] == {"ticket_count": "2", "ticket_type": "full"}  # no port, no secrets
+    again, created_again = store.save_ticket_page({**data, "ticket_url": data["ticket_url"] + "&x=1"})
+    assert created_again is False and again["id"] == case["id"]
+    assert len(store.list()) == 1
+    with pytest.raises(ValueError):
+        store.save_ticket_page({"ticket_url": "https://example.com/?txtSessionId=1"})
+
+
+def test_navigate_accepts_ticket_pages_but_nothing_else(tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr(web_app.browser, "_navigate_handoff_browser",
+                        lambda port, url, flt, port_open=None: (sent.append(url) or True, url))
+    app = web_app.create_app(str(tmp_path / "config.yaml"))
+    client = app.test_client()
+    ok = client.post("/api/navigate", json={"url": "https://sales.vscinemas.com.tw/VieShowTicketT2/?agree=on&cinemacode=1&txtSessionId=9"})
+    assert ok.status_code == 200 and sent
+    bad = client.post("/api/navigate", json={"url": "https://sales.vscinemas.com.tw/VieShowTicketT2/Home/SelectSeats"})
+    assert bad.status_code == 400
+
+
+def test_mac_chrome_is_found_in_applications(monkeypatch, tmp_path):
+    from ticket_bot.web import browser
+
+    app_root = tmp_path / "Applications"
+    chrome = app_root / "Google Chrome.app" / "Contents" / "MacOS" / "Google Chrome"
+    chrome.parent.mkdir(parents=True)
+    chrome.write_text("")
+    monkeypatch.setattr(browser.sys, "platform", "darwin")
+    monkeypatch.delenv("BROWSER_EXECUTABLE_PATH", raising=False)
+    monkeypatch.delenv("CHROME_EXECUTABLE_PATH", raising=False)
+    monkeypatch.setattr(browser, "_mac_browser_candidates", lambda: browser.MAC_BROWSER_APPS and [
+        str(app_root / app / "Contents" / "MacOS" / binary) for app, binary in browser.MAC_BROWSER_APPS])
+    monkeypatch.setattr(browser.shutil, "which", lambda _name: None)
+    assert browser._detect_chrome_executable() == str(chrome)
+
+
+def test_mac_candidates_cover_system_and_user_applications(tmp_path):
+    from ticket_bot.web import browser
+
+    found = browser._mac_browser_candidates(home=tmp_path)
+    assert "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" in [p.replace("\\", "/") for p in found]
+    assert str(tmp_path / "Applications" / "Google Chrome.app" / "Contents" / "MacOS" / "Google Chrome") in found
+
+
+def test_profiles_live_in_application_support_on_mac(monkeypatch, tmp_path):
+    from ticket_bot.web import browser
+
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.setattr(browser.sys, "platform", "darwin")
+    monkeypatch.setattr(browser.Path, "home", classmethod(lambda cls: tmp_path))
+    path = browser._chrome_user_data_dir("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    assert path == tmp_path / "Library" / "Application Support" / "ticket-bot" / "chrome-debug-profile"
+    edge = browser._chrome_user_data_dir("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge")
+    assert edge.name == "edge-debug-profile"
+
+
+def test_windows_profile_location_is_unchanged(monkeypatch, tmp_path):
+    from ticket_bot.web import browser
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    path = browser._chrome_user_data_dir(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+    assert path == tmp_path / "ticket-bot" / "chrome-debug-profile"

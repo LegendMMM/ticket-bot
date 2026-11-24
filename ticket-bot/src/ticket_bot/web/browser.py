@@ -4,10 +4,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import time
 
 logger = logging.getLogger(__name__)
@@ -22,47 +24,75 @@ def _is_local_port_open(port: int) -> bool:
         return False
 
 
+MAC_BROWSER_APPS = (
+    ("Google Chrome.app", "Google Chrome"),
+    ("Microsoft Edge.app", "Microsoft Edge"),
+    ("Chromium.app", "Chromium"),
+)
+
+
+def _mac_browser_candidates(home: Path | None = None) -> list[str]:
+    """Chrome/Edge/Chromium inside /Applications or ~/Applications (macOS)."""
+    roots = [Path("/Applications"), (home or Path.home()) / "Applications"]
+    return [str(root / app / "Contents" / "MacOS" / binary) for app, binary in MAC_BROWSER_APPS for root in roots]
+
+
 def _detect_chrome_executable() -> str:
-    """Locate a Chrome/Chromium-compatible executable on Windows."""
+    """Locate a Chrome/Chromium-compatible executable (Windows, macOS or Linux)."""
     candidates = [
         os.getenv("BROWSER_EXECUTABLE_PATH", ""),
         os.getenv("CHROME_EXECUTABLE_PATH", ""),
-        os.path.join(os.getenv("ProgramFiles", ""), "Google", "Chrome", "Application", "chrome.exe"),
-        os.path.join(os.getenv("ProgramFiles(x86)", ""), "Google", "Chrome", "Application", "chrome.exe"),
-        os.path.join(os.getenv("LOCALAPPDATA", ""), "Google", "Chrome", "Application", "chrome.exe"),
-        os.path.join(os.getenv("ProgramFiles", ""), "Microsoft", "Edge", "Application", "msedge.exe"),
-        os.path.join(os.getenv("ProgramFiles(x86)", ""), "Microsoft", "Edge", "Application", "msedge.exe"),
-        os.path.join(os.getenv("LOCALAPPDATA", ""), "Microsoft", "Edge", "Application", "msedge.exe"),
-        shutil.which("chrome") or "",
-        shutil.which("msedge") or "",
     ]
+    if sys.platform == "darwin":
+        candidates += _mac_browser_candidates()
+    else:
+        candidates += [
+            os.path.join(os.getenv("ProgramFiles", ""), "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(os.getenv("ProgramFiles(x86)", ""), "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(os.getenv("LOCALAPPDATA", ""), "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(os.getenv("ProgramFiles", ""), "Microsoft", "Edge", "Application", "msedge.exe"),
+            os.path.join(os.getenv("ProgramFiles(x86)", ""), "Microsoft", "Edge", "Application", "msedge.exe"),
+            os.path.join(os.getenv("LOCALAPPDATA", ""), "Microsoft", "Edge", "Application", "msedge.exe"),
+        ]
+    candidates += [shutil.which(name) or "" for name in ("chrome", "google-chrome", "chromium", "msedge")]
     for path in candidates:
         if path and os.path.exists(path):
             return path
     return ""
 
 
+def _app_data_dir() -> Path:
+    """Where the per-task Chrome profiles live (outside the project folder)."""
+    if os.getenv("LOCALAPPDATA"):
+        return Path(os.environ["LOCALAPPDATA"])
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support"
+    return Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+
+
 def _chrome_user_data_dir(executable_path: str) -> Path:
-    local_appdata = Path(os.getenv("LOCALAPPDATA", str(Path.home())))
-    exe_lower = executable_path.lower()
-    if "msedge" in exe_lower:
-        return local_appdata / "ticket-bot" / "edge-debug-profile"
-    return local_appdata / "ticket-bot" / "chrome-debug-profile"
+    base = _app_data_dir()
+    if "edge" in executable_path.lower():
+        return base / "ticket-bot" / "edge-debug-profile"
+    return base / "ticket-bot" / "chrome-debug-profile"
 
 
 def _chrome_process_running() -> bool:
-    if os.name != "nt":
-        return False
     try:
-        result = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq chrome.exe", "/NH"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return "chrome.exe" in result.stdout.lower()
+        if os.name == "nt":
+            result = subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq chrome.exe", "/NH"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return "chrome.exe" in result.stdout.lower()
+        if sys.platform == "darwin":
+            result = subprocess.run(["pgrep", "-x", "Google Chrome"], capture_output=True, text=True, check=False)
+            return result.returncode == 0
     except Exception:
         return False
+    return False
 def _launch_handoff_browser(debug_port: int, *, port_open=None, detect=None, process_running=None, profile_id=None) -> tuple[bool, str]:
     port_open = port_open or _is_local_port_open
     detect = detect or _detect_chrome_executable
@@ -145,10 +175,37 @@ def _fetch_takeover_showtimes(*, debug_port: int, page_url_substring: str) -> li
 VIESHOW_TICKET_HOME = "https://www.vscinemas.com.tw/vsTicketing/ticketing/ticket.aspx"
 
 
+# /vsTicketing/, /vsTicketingSP3/ (special screenings), ... all serve showtimes.
+SHOWTIME_PAGE_URL = re.compile(r"^https://www\.vscinemas\.com\.tw/vsTicketing[A-Za-z0-9]{0,8}/ticketing/ticket\.aspx\?", re.I)
+
+
 def is_showtime_page_url(url: object) -> bool:
     """A VieShow ticket.aspx page for one movie (the page a case returns to)."""
     text = str(url or "")
-    return text.startswith(VIESHOW_TICKET_HOME + "?") and "movie=" in text and len(text) <= 500
+    return bool(SHOWTIME_PAGE_URL.match(text)) and "movie=" in text and len(text) <= 500
+
+
+# The ticket page (選票種) of one showtime, e.g.
+# https://sales.vscinemas.com.tw/VieShowTicketT2/?agree=on&cinemacode=1&txtSessionId=1889380
+TICKET_PAGE_URL = re.compile(
+    r"^https://sales\.vscinemas\.com\.tw/(?:VieShow|Live)Ticket[A-Za-z0-9]{1,4}/\?[^#\s]*\btxtSessionId=(\d+)", re.I
+)
+
+
+def is_ticket_page_url(url: object) -> bool:
+    text = str(url or "")
+    return bool(TICKET_PAGE_URL.match(text)) and len(text) <= 500
+
+
+def ticket_page_key(url: object) -> str:
+    """Identity of a ticket page: site + cinema + session (other params ignored)."""
+    text = str(url or "")
+    match = TICKET_PAGE_URL.match(text)
+    if not match or len(text) > 500:
+        return ""
+    site = text.split("/", 4)[3].lower()
+    cinema = re.search(r"[?&]cinemacode=([^&#]*)", text, re.I)
+    return f"{site}|{(cinema.group(1) if cinema else '').lower()}|{match.group(1)}"
 
 
 READ_BOOKING_PAGE_JS = """
@@ -217,7 +274,7 @@ def _navigate_handoff_browser(debug_port: int, url: str, page_url_substring: str
                               *, port_open=None) -> tuple[bool, str]:
     """Send the task's booking tab to a VieShow page (never anywhere else)."""
     port_open = port_open or _is_local_port_open
-    if not str(url).startswith("https://www.vscinemas.com.tw/"):
+    if not (str(url).startswith("https://www.vscinemas.com.tw/") or is_ticket_page_url(url)):
         url = VIESHOW_TICKET_HOME
     if not port_open(debug_port):
         return False, f"Chrome {debug_port} 沒有開啟"

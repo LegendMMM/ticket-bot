@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 
 import pytest
@@ -1086,6 +1087,343 @@ async def test_ticket_type_skips_reselect_when_ready(monkeypatch):
     assert events.count("ticket_count") == 1
 
 
+@pytest.mark.asyncio
+async def test_quantity_settle_waits_for_the_request_the_change_started():
+    bot = _make_bot()
+    loop = asyncio.get_running_loop()
+    since = loop.time()
+    bot._inflight["old-long-poll"] = since - 5.0  # noqa: SLF001 - must not hold us up
+    bot._inflight["recalc"] = since + 0.01  # noqa: SLF001
+    reads: list[int] = []
+
+    async def fake_read_state():
+        reads.append(1)
+        return {"hasBusyOverlay": False}
+
+    bot._read_state = fake_read_state  # type: ignore[method-assign]
+
+    async def finish_request():
+        await asyncio.sleep(0.15)
+        bot._inflight.pop("recalc", None)  # noqa: SLF001
+
+    finisher = asyncio.create_task(finish_request())
+    waited = await bot._settle_after_change(since)  # noqa: SLF001
+    await finisher
+
+    assert 0.12 <= waited < 0.5
+    assert reads  # checked the overlay only once the request was done
+
+
+@pytest.mark.asyncio
+async def test_settle_talks_to_chrome_so_the_finished_event_is_delivered():
+    # The CDP connection only reads events while a command is in flight: if
+    # the wait never sends one, "request finished" never arrives and the wait
+    # always ran into its 1 s cap. Here the event comes with the next command.
+    bot = _make_bot()
+    since = asyncio.get_running_loop().time()
+    bot._inflight["recalc"] = since + 0.01  # noqa: SLF001
+
+    async def read_state_delivering_events():
+        bot._on_cdp_event({"method": "Network.loadingFinished", "params": {"requestId": "recalc"}})  # noqa: SLF001
+        return {"hasBusyOverlay": False}
+
+    bot._read_state = read_state_delivering_events  # type: ignore[method-assign]
+    waited = await bot._settle_after_change(since)  # noqa: SLF001
+    assert waited < 0.2
+
+
+@pytest.mark.asyncio
+async def test_quantity_settle_is_quick_when_page_does_nothing():
+    bot = _make_bot()
+
+    async def fake_read_state():
+        return {"hasBusyOverlay": False}
+
+    bot._read_state = fake_read_state  # type: ignore[method-assign]
+    waited = await bot._settle_after_change(asyncio.get_running_loop().time())  # noqa: SLF001
+    assert waited < 0.15
+
+
+@pytest.mark.asyncio
+async def test_quantity_settle_never_waits_past_the_cap():
+    bot = _make_bot()
+
+    async def fake_read_state():
+        return {"hasBusyOverlay": True}  # overlay that never clears
+
+    bot._read_state = fake_read_state  # type: ignore[method-assign]
+    waited = await bot._settle_after_change(asyncio.get_running_loop().time())  # noqa: SLF001
+    assert waited < flow_module.CHANGE_SETTLE_MAX_SECONDS + 0.2
+
+
+@pytest.mark.asyncio
+async def test_ticket_type_settles_after_fresh_quantity_then_continues(monkeypatch):
+    bot = _make_bot()
+    states = iter(
+        [
+            {"state": "ticket_type", "url": "https://sales.vscinemas.com.tw/LiveTicketT2/?agree=on"},
+            {"state": "order_confirm", "url": "https://sales.vscinemas.com.tw/LiveTicketT2/Home/OrderConfirm"},
+        ]
+    )
+    events: list[str] = []
+    reports: list[str] = []
+
+    async def fake_wait_page_ready(timeout: float = 1.5):
+        return None
+
+    async def fake_read_state():
+        return next(states)
+
+    async def fake_select_full_ticket_count():
+        events.append("ticket_count")
+        bot._ticket_qty_ready = True  # noqa: SLF001
+        bot._qty_changed_at = asyncio.get_running_loop().time()  # noqa: SLF001
+        return True
+
+    async def fake_settle(since: float):
+        events.append("settle")
+        return 0.1
+
+    async def fake_click_primary_continue():
+        events.append("primary_continue")
+        return True
+
+    async def fake_false():
+        return False
+
+    async def fake_arm():
+        return ""
+
+    async def fake_sleep(_value: float):
+        return None
+
+    monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
+    monkeypatch.setattr(bot, "_read_state", fake_read_state)
+    monkeypatch.setattr(bot, "_select_general_full_ticket_count", fake_select_full_ticket_count)
+    monkeypatch.setattr(bot, "_settle_after_change", fake_settle)
+    monkeypatch.setattr(bot, "_click_primary_continue", fake_click_primary_continue)
+    monkeypatch.setattr(bot, "_click_no_seat_ok_if_present", fake_false)
+    monkeypatch.setattr(bot, "_close_dialog_if_present", fake_false)
+    monkeypatch.setattr(bot, "_arm_navigation_probe", fake_arm)
+    monkeypatch.setattr(bot, "_report", reports.append)
+    monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.flow.asyncio.sleep", fake_sleep)
+
+    result = await bot._run_state_machine()
+
+    assert result is True
+    assert events == ["ticket_count", "settle", "primary_continue"]
+    assert any(line.startswith("⏱ 選數量 → 按繼續") for line in reports)
+    assert any("最後一次按繼續後" in line for line in reports)
+    assert bot._qty_changed_at is None  # noqa: SLF001 - a later re-press does not settle again
+
+
+def _patch_continue_spies(monkeypatch, bot, events: list[str]) -> list[str]:
+    reports: list[str] = []
+
+    async def fake_settle(since: float):
+        events.append("settle")
+        return 0.05
+
+    async def fake_click_continue_tracked(**_options):
+        events.append("continue")
+        return True
+
+    async def fake_evaluate(_expr: str):
+        return True
+
+    monkeypatch.setattr(bot, "_settle_after_change", fake_settle)
+    monkeypatch.setattr(bot, "_click_continue_tracked", fake_click_continue_tracked)
+    monkeypatch.setattr(bot, "_report", reports.append)
+    bot.cdp = type("FakeCDP", (), {"evaluate": staticmethod(fake_evaluate)})()
+    return reports
+
+
+@pytest.mark.asyncio
+async def test_rules_continue_settles_after_a_fresh_tick(monkeypatch):
+    bot = _make_bot()
+    events: list[str] = []
+    reports = _patch_continue_spies(monkeypatch, bot, events)
+    bot._rules_ticked_at = asyncio.get_running_loop().time()  # noqa: SLF001
+
+    assert await bot._click_rules_continue() is True  # noqa: SLF001
+    assert events == ["settle", "continue"]
+    assert any(line.startswith("⏱ 勾規定 → 按繼續") for line in reports)
+    assert bot._rules_ticked_at is None  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_rules_continue_does_not_wait_when_box_was_already_ticked(monkeypatch):
+    bot = _make_bot()
+    events: list[str] = []
+    reports = _patch_continue_spies(monkeypatch, bot, events)
+
+    assert await bot._click_rules_continue() is True  # noqa: SLF001
+    assert events == ["continue"]
+    assert not any(line.startswith("⏱") for line in reports)
+
+
+@pytest.mark.asyncio
+async def test_seat_page_settles_after_picking_seats_then_continues(monkeypatch):
+    bot = _make_bot()
+    bot.event.ticket_count = 2
+    events: list[str] = []
+    reports = _patch_continue_spies(monkeypatch, bot, events)
+    states = iter(
+        [
+            {"state": "seat_selection", "url": "https://sales.vscinemas.com.tw/VieShowTicketT2/Home/SelectSeats"},
+            {"state": "order_confirm", "url": "https://sales.vscinemas.com.tw/VieShowTicketT2/Home/OrderConfirm"},
+        ]
+    )
+    inventories = iter(
+        [
+            {"ready": True, "selectedCount": 0, "availableCount": 4, "availableSeats": []},
+            {"ready": True, "selectedCount": 2, "availableCount": 2, "selectedSeats": ["F5", "F6"]},
+        ]
+    )
+
+    async def fake_wait_page_ready(timeout: float = 1.5):
+        return None
+
+    async def fake_read_state():
+        return next(states)
+
+    async def fake_inventory():
+        return next(inventories)
+
+    async def fake_pick(_inventory, _needed):
+        events.append("pick")
+        return True
+
+    async def fake_false():
+        return False
+
+    async def fake_sleep(_value: float):
+        return None
+
+    bot._alerted.add("seat_gap")  # noqa: SLF001 - skip the popup check here
+    monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
+    monkeypatch.setattr(bot, "_read_state", fake_read_state)
+    monkeypatch.setattr(bot, "_read_seat_inventory", fake_inventory)
+    monkeypatch.setattr(bot, "_select_available_seats", fake_pick)
+    monkeypatch.setattr(bot, "_click_no_seat_ok_if_present", fake_false)
+    monkeypatch.setattr(bot, "_close_dialog_if_present", fake_false)
+    monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.flow.asyncio.sleep", fake_sleep)
+
+    assert await bot._run_state_machine() is True  # noqa: SLF001
+    assert events == ["pick", "settle", "continue"]
+    assert any(line.startswith("⏱ 選座位 → 按繼續") for line in reports)
+
+
+def test_sweetalert_popup_is_not_counted_as_loading():
+    # VieShow keeps an empty "swal2-container swal2-fade" on the page at all
+    # times; counting it as busy cost ~3 s per sold-out retry.
+    busy_line = next(line for line in flow_module.READ_PAGE_STATE_JS.splitlines() if "hasBusyOverlay:" in line)
+    assert "swal2" not in busy_line
+
+
+@pytest.mark.asyncio
+async def test_sold_out_popup_is_answered_before_the_continue_wait(monkeypatch):
+    bot = _make_bot()
+    url = "https://sales.vscinemas.com.tw/VieShowTicketT2/?agree=on"
+    bot._continue_url, bot._continue_clicks = url, 1  # noqa: SLF001 - continue already pressed here
+    states = iter([{"state": "ticket_type", "url": url},
+                   {"state": "order_confirm", "url": url.replace("?agree=on", "Home/OrderConfirm")}])
+    events: list[str] = []
+
+    async def fake_wait_page_ready(timeout: float = 1.5):
+        return None
+
+    async def fake_read_state():
+        return next(states)
+
+    async def popup_ok():
+        events.append("popup_ok")
+        return True
+
+    async def pending(*_args):
+        events.append("pending")
+        return True
+
+    async def fake_sleep(_value: float):
+        return None
+
+    monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
+    monkeypatch.setattr(bot, "_read_state", fake_read_state)
+    monkeypatch.setattr(bot, "_click_no_seat_ok_if_present", popup_ok)
+    monkeypatch.setattr(bot, "_continue_pending", pending)
+    monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.flow.asyncio.sleep", fake_sleep)
+
+    assert await bot._run_state_machine() is True  # noqa: SLF001
+    assert events == ["popup_ok"]  # never sat in the pending wait
+
+
+@pytest.mark.asyncio
+async def test_answered_popup_is_not_clicked_again_while_it_fades():
+    bot = _make_bot()
+    clicks: list[str] = []
+
+    async def evaluate(expr: str):
+        if expr == flow_module.READ_NO_SEAT_OK_BUTTON_JS:
+            return {"x": 1, "y": 1, "path": "html > body:nth-of-type(1)"}
+        clicks.append("click")
+        return True
+
+    bot.cdp = type("FakeCDP", (), {"evaluate": staticmethod(evaluate)})()
+    bot._report = lambda _msg: None  # type: ignore[method-assign]
+    bot._continue_sent_at = asyncio.get_running_loop().time()  # noqa: SLF001
+    assert await bot._click_no_seat_ok_if_present() is True  # noqa: SLF001
+    assert await bot._click_no_seat_ok_if_present() is False  # noqa: SLF001 - same popup fading out
+    assert len(clicks) == 1
+    bot._continue_sent_at = asyncio.get_running_loop().time() + 0.001  # noqa: SLF001 - pressed continue again
+    assert await bot._click_no_seat_ok_if_present() is True  # noqa: SLF001 - a new popup is answered
+    assert len(clicks) == 2
+
+
+@pytest.mark.asyncio
+async def test_sold_out_retry_presses_continue_on_the_configured_beat(monkeypatch):
+    from ticket_bot.vieshow_takeover_v3.timing import VieShowTiming
+
+    bot = _make_bot()
+    bot.timing = VieShowTiming(soldout_retry=1.5)
+    url = "https://sales.vscinemas.com.tw/VieShowTicketT2/?agree=on"
+    loop = asyncio.get_running_loop()
+    bot._ticket_qty_ready = True  # noqa: SLF001
+    bot._continue_sent_at = loop.time()  # noqa: SLF001 - last press just now
+    bot._no_seat_at = loop.time()  # noqa: SLF001 - and VieShow said "no seats"
+    states = iter([{"state": "ticket_type", "url": url},
+                   {"state": "order_confirm", "url": url.replace("?agree=on", "Home/OrderConfirm")}])
+    waits: list[float] = []
+
+    async def fake_wait_page_ready(timeout: float = 1.5):
+        return None
+
+    async def fake_read_state():
+        return next(states)
+
+    async def no_popup():
+        return False
+
+    async def sleep_unless_stopped(seconds: float):
+        waits.append(seconds)
+
+    async def press(_since, _what, **_options):
+        return True
+
+    async def fake_sleep(_value: float):
+        return None
+
+    monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
+    monkeypatch.setattr(bot, "_read_state", fake_read_state)
+    monkeypatch.setattr(bot, "_click_no_seat_ok_if_present", no_popup)
+    monkeypatch.setattr(bot, "_sleep_unless_stopped", sleep_unless_stopped)
+    monkeypatch.setattr(bot, "_continue_after_change", press)
+    monkeypatch.setattr("ticket_bot.vieshow_takeover_v3.flow.asyncio.sleep", fake_sleep)
+
+    assert await bot._run_state_machine() is True  # noqa: SLF001
+    assert len(waits) == 1 and 1.3 < waits[0] <= 1.5
+    assert bot._no_seat_at is None  # noqa: SLF001
+
+
 def test_blocked_page_wins_over_ticket_url():
     # Akamai keeps the original URL on its deny page; routing by URL alone
     # would keep reloading ticket.aspx into the block.
@@ -1198,3 +1536,70 @@ async def test_sale_countdown_logs_sparsely_when_far_away(monkeypatch):
         await bot._wait_for_sale_window()
         clock[0] += timedelta(seconds=1)
     assert len([r for r in reports if r.startswith("等待開賣：還有")]) == 10
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://www.vscinemas.com.tw/vsTicketingSP3/ticketing/ticket.aspx?cinema=34|TX&movie=HO00018250", "ticket_showtime"),
+        ("https://www.vscinemas.com.tw/vsTicketingSP3/ticketing/booking.aspx?cinema=34|TX", "booking_option"),
+        ("https://www.vscinemas.com.tw/vsTicketingSP3/error.html?aspxerrorpath=/x", "site_error"),
+        ("https://sales.vscinemas.com.tw/VieShowTicketD4/?agree=on&cinemacode=34", "ticket_type"),
+        ("https://sales.vscinemas.com.tw/VieShowTicketD4/Home/SelectSeats", "seat_selection"),
+        ("https://sales.vscinemas.com.tw/VieShowTicketD4/Home/OrderConfirm", "order_confirm"),
+        ("https://www.vscinemas.com.tw/vsTicketing/ticketing/ticket.aspx?cinema=1|TP&movie=HO1", "ticket_showtime"),
+        ("https://sales.vscinemas.com.tw/LiveTicketT2/Home/SelectSeats", "seat_selection"),
+    ],
+)
+def test_every_copy_of_the_booking_app_is_routed(url, expected):
+    # The SP3 showtime page reads as "seat" by its text (it explains seat
+    # rules); the URL must decide.
+    assert VieShowTakeoverV3._state_from_url(url, "seat_selection") == expected
+
+
+def test_unrelated_pages_are_not_mistaken_for_booking_steps():
+    assert VieShowTakeoverV3._state_from_url("https://www.vscinemas.com.tw/vsweb/film/index.aspx", "unknown") == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_ticket_page_is_reported_once_with_the_picked_showtime():
+    bot = _make_bot()
+    seen: list[tuple[str, dict]] = []
+    bot.set_ticket_page_callback(lambda url, info: seen.append((url, info)))
+    bot._picked_showtime = {"movie": "(數位)黑球", "date": "11/24", "time": "20:50", "cinema": "信義"}  # noqa: SLF001
+    url = "https://sales.vscinemas.com.tw/VieShowTicketT2/?agree=on&cinemacode=1&txtSessionId=1889380"
+
+    await bot._remember_ticket_page(url + "#top")  # noqa: SLF001
+    await bot._remember_ticket_page(url)  # noqa: SLF001
+    assert seen == [(url, {"movie": "(數位)黑球", "date": "11/24", "time": "20:50", "cinema": "信義"})]
+
+
+@pytest.mark.asyncio
+async def test_failed_case_save_never_stops_the_run():
+    bot = _make_bot()
+    reports: list[str] = []
+    bot._report = reports.append  # type: ignore[method-assign]
+    bot._picked_showtime = {"movie": "x"}  # noqa: SLF001
+
+    def broken(_url, _info):
+        raise OSError("disk full")
+
+    bot.set_ticket_page_callback(broken)
+    await bot._remember_ticket_page("https://sales.vscinemas.com.tw/VieShowTicketT2/?txtSessionId=1")  # noqa: SLF001
+    assert any("沒有存成案件" in line for line in reports)
+
+
+@pytest.mark.asyncio
+async def test_pages_without_a_session_id_are_not_reported():
+    bot = _make_bot()
+    seen: list[str] = []
+    bot.set_ticket_page_callback(lambda url, info: seen.append(url))
+    await bot._remember_ticket_page("https://sales.vscinemas.com.tw/VieShowTicketT2/Home/SelectSeats")  # noqa: SLF001
+    assert seen == []
+
+
+def test_order_hand_off_hop_is_never_acted_on():
+    # Its text reads like the ticket page; acting on it pressed look-alike
+    # "continue" buttons while the real page was still loading.
+    for js_state in ("ticket_type", "seat_selection", "unknown"):
+        assert VieShowTakeoverV3._state_from_url("https://www.vscinemas.com.tw/order/", js_state) == "unknown"
