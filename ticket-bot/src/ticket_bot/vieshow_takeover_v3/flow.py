@@ -72,6 +72,11 @@ _SALES_PAGE = re.compile(r"/(?:vieshow|live)ticket[a-z0-9]{1,4}/")
 CONTINUE_MAX_CLICKS_PER_PAGE = 0  # 0 = unlimited (keep retrying until seats appear)
 CHANGE_SETTLE_MAX_SECONDS = 1.0  # never wait longer than the old swallowed-click retry
 NO_SEAT_POPUP_CLOSE_SECONDS = 1.0  # an answered "no seats" popup is gone well within this
+# Refresh loops use a normal reload: the page itself (GET ticket.aspx, POST
+# SelectSeats) is always fetched fresh, while scripts/styles come from cache.
+# A hard reload re-downloads ~380 KB and re-parses every script each round,
+# which roughly doubles Chrome's CPU and is what makes many tasks lag the PC.
+REFRESH_RELOAD = {"ignoreCache": False}
 
 
 READ_PAGE_STATE_JS = """
@@ -416,10 +421,14 @@ READ_PRIMARY_CONTINUE_BUTTON_JS = """
   };
   const good = [];
   const fallback = [];
+  let disabledLabel = "";
   for (const n of document.querySelectorAll("button,a,input[type='button'],input[type='submit']")) {
     if (!vis(n)) continue;
-    if (n.disabled || n.getAttribute("aria-disabled") === "true" || /disabled/.test(String(n.className || ""))) continue;
     const t = txt(n);
+    if (n.disabled || n.getAttribute("aria-disabled") === "true" || /disabled/.test(String(n.className || ""))) {
+      if (!exclude.test(t) && include.test(t)) disabledLabel = t;
+      continue;
+    }
     const r = n.getBoundingClientRect();
     const item = { node: n, label: t, top: r.top, left: r.left, inViewport: inViewport(n) };
     if (!exclude.test(t) && include.test(t)) good.push(item);
@@ -432,6 +441,9 @@ READ_PRIMARY_CONTINUE_BUTTON_JS = """
   });
   rank(good);
   rank(fallback);
+  // The real "continue" is there but greyed out (e.g. the page does not count
+  // the chosen tickets yet): say so instead of clicking some other button.
+  if (!good.length && disabledLabel) return { disabled: true, label: disabledLabel };
   const chosen = good.length ? good[good.length - 1] : (fallback.length ? fallback[fallback.length - 1] : null);
   if (!chosen || !chosen.node) return null;
   const rr = chosen.node.getBoundingClientRect();
@@ -664,6 +676,7 @@ class VieShowTakeoverV3:
         self._next_presale_refresh = 0.0
         self._sale_open_refreshed = False
         self._ticket_qty_ready = False
+        self._continue_disabled = False
         self._seat_refresh_count = 0
         self._seat_map_wait_count = 0
         self.last_success_info = ""
@@ -925,14 +938,14 @@ class VieShowTakeoverV3:
         if seconds_left <= 0:
             self._last_wait_second = None
             if not self._sale_open_refreshed:
-                await self.cdp._send("Page.reload", {"ignoreCache": True})  # noqa: SLF001
+                await self.cdp._send("Page.reload", REFRESH_RELOAD)  # noqa: SLF001
                 self._sale_open_refreshed = True
                 self._report("開賣時間已到，重整場次頁並重新確認開放狀態。")
                 return False
             return True
         now = asyncio.get_running_loop().time()
         if now >= self._next_presale_refresh:
-            await self.cdp._send("Page.reload", {"ignoreCache": True})  # noqa: SLF001
+            await self.cdp._send("Page.reload", REFRESH_RELOAD)  # noqa: SLF001
             self._next_presale_refresh = now + self.timing.presale_refresh
             self._report("等待開賣：已重整場次頁。")
         # The console shows a live countdown, so the log only needs markers:
@@ -1053,6 +1066,9 @@ class VieShowTakeoverV3:
 
     async def _click_primary_continue(self) -> bool:
         payload = await self.cdp.evaluate(READ_PRIMARY_CONTINUE_BUTTON_JS)
+        self._continue_disabled = isinstance(payload, dict) and bool(payload.get("disabled"))
+        if self._continue_disabled:
+            return False
         if isinstance(payload, dict) and "x" in payload and "y" in payload:
             await self._move_and_click(float(payload["x"]), float(payload["y"]), str(payload.get("path") or ""))
             self._report("Clicked primary continue button.")
@@ -1269,7 +1285,7 @@ class VieShowTakeoverV3:
         self._seat_refresh_count += 1
         if self._seat_refresh_count == 1 or self._seat_refresh_count % 10 == 0:
             self._report(f"No reservable seats yet; refreshing the seat map (attempt {self._seat_refresh_count}).")
-        await self.cdp._send("Page.reload", {"ignoreCache": True})  # noqa: SLF001
+        await self.cdp._send("Page.reload", REFRESH_RELOAD)  # noqa: SLF001
         await asyncio.sleep(self.timing.seat_refresh)
 
     async def _click_rules_continue(self) -> bool:
@@ -1368,12 +1384,13 @@ class VieShowTakeoverV3:
             self._report("Invalid dropdown index for full ticket.")
             return False
 
-        if int(target.get("selectedIndex") or -1) == target_index:
-            if not self._ticket_qty_ready:
-                self._report(f"Full ticket quantity already set: {desired_count}")
-            self._ticket_qty_ready = True
+        already_set = int(target.get("selectedIndex") or -1) == target_index
+        if already_set and self._ticket_qty_ready:
             return True
-
+        # Not ready but already showing the count: the browser restored the
+        # form (history.back after an error page) without the page's change
+        # handler, so its total is still 0 and "continue" stays disabled.
+        # Setting it again fires the handler.
         changed_at = asyncio.get_running_loop().time()
         changed = await self._set_select_index(dom_index, target_index)
         if not changed:
@@ -1382,7 +1399,8 @@ class VieShowTakeoverV3:
 
         self._ticket_qty_ready = True
         self._qty_changed_at = changed_at
-        self._report(f"Selected full ticket quantity: {desired_count}")
+        self._report(f"Full ticket quantity already set, re-applied: {desired_count}" if already_set
+                     else f"Selected full ticket quantity: {desired_count}")
         return True
 
     async def _settle_after_change(self, since: float) -> float:
@@ -1458,6 +1476,10 @@ class VieShowTakeoverV3:
             if state != self._last_state:
                 previous = self._last_state
                 self._last_state = state
+                if state == "ticket_type" and previous:
+                    # Came back from another page (e.g. an error page and
+                    # history.back): the old "count is set" no longer holds.
+                    self._ticket_qty_ready = False
                 self._report(f"State: {state}")
                 self._report_step_time(previous, state)
 
@@ -1494,7 +1516,7 @@ class VieShowTakeoverV3:
                         await asyncio.sleep(self.timing.showtime_retry)
                         continue
                     self._report("場次尚未開放，重整頁面後重試。")
-                    await self.cdp._send("Page.reload", {"ignoreCache": True})  # noqa: SLF001
+                    await self.cdp._send("Page.reload", REFRESH_RELOAD)  # noqa: SLF001
                     await asyncio.sleep(self.timing.showtime_retry)
                     continue
                 if self._first_click_at is None:
@@ -1553,7 +1575,11 @@ class VieShowTakeoverV3:
                         if self._stop_requested:
                             break
                     if not await self._continue_after_change(changed_at, "選數量"):
-                        self._report("Ticket type page: continue button not clickable yet.")
+                        if self._continue_disabled:
+                            self._ticket_qty_ready = False
+                            self._report("票種頁「繼續」是灰的（頁面沒算到張數），重新選數量。")
+                        else:
+                            self._report("Ticket type page: continue button not clickable yet.")
                 await asyncio.sleep(0.05)
                 continue
 

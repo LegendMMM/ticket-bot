@@ -417,7 +417,7 @@ async def test_sale_open_refreshes_once_even_after_recent_presale_refresh(monkey
     monkeypatch.setattr(bot.cdp, "_send", fake_send)
     assert await bot._wait_for_sale_window() is False
     assert await bot._wait_for_sale_window() is True
-    assert calls == [("Page.reload", {"ignoreCache": True})]
+    assert calls == [("Page.reload", {"ignoreCache": False})]
 
 
 @pytest.mark.asyncio
@@ -712,7 +712,7 @@ async def test_reload_seat_page_uses_post_safe_browser_reload(monkeypatch):
 
     await bot._reload_seat_page()
 
-    assert events == ["send:Page.reload:{'ignoreCache': True}", f"sleep:{flow_module.SHOWTIME_RETRY_DELAY_SECONDS}"]
+    assert events == ["send:Page.reload:{'ignoreCache': False}", f"sleep:{flow_module.SHOWTIME_RETRY_DELAY_SECONDS}"]
 
 
 @pytest.mark.asyncio
@@ -1603,3 +1603,56 @@ def test_order_hand_off_hop_is_never_acted_on():
     # "continue" buttons while the real page was still loading.
     for js_state in ("ticket_type", "seat_selection", "unknown"):
         assert VieShowTakeoverV3._state_from_url("https://www.vscinemas.com.tw/order/", js_state) == "unknown"
+
+
+def _full_ticket_selects(selected_index: int):
+    return [{
+        "domIndex": 1, "rowText": "全票", "label": "一般票種 全票", "visible": False,
+        "selectedIndex": selected_index,
+        "options": [{"index": i, "text": str(i), "value": str(i)} for i in range(5)],
+    }]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ready, expect_set", [(False, True), (True, False)])
+async def test_restored_ticket_count_is_reapplied_until_ready(monkeypatch, ready, expect_set):
+    # history.back() after an error page restores the select to 1 without the
+    # page's change handler: total stays 0 and "continue" stays disabled.
+    bot = _make_bot()
+    bot.event.ticket_count = 1
+    bot._ticket_qty_ready = ready
+    calls = []
+
+    async def fake_evaluate(expr: str):
+        if expr == flow_module.READ_TICKET_SELECTS_JS:
+            return _full_ticket_selects(selected_index=1)
+        return {}
+
+    async def fake_set_select_index(dom_index, target_index):
+        calls.append((dom_index, target_index))
+        return True
+
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+    monkeypatch.setattr(bot, "_set_select_index", fake_set_select_index)
+
+    assert await bot._select_general_full_ticket_count() is True
+    assert calls == ([(1, 1)] if expect_set else [])
+    assert bot._ticket_qty_ready is True
+
+
+@pytest.mark.asyncio
+async def test_disabled_continue_is_never_swapped_for_another_button(monkeypatch):
+    bot = _make_bot()
+    seen = []
+
+    async def fake_evaluate(expr: str):
+        seen.append(expr)
+        if expr == flow_module.READ_PRIMARY_CONTINUE_BUTTON_JS:
+            return {"disabled": True, "label": "繼續"}
+        return True
+
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+
+    assert await bot._click_primary_continue() is False
+    assert bot._continue_disabled is True
+    assert flow_module.CLICK_PRIMARY_CONTINUE_JS not in seen
