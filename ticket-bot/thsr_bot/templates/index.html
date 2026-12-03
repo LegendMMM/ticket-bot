@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>高鐵訂票助手</title>
+  <style>
+    :root{color-scheme:light;--ink:#183c3a;--muted:#607b78;--teal:#006c63;--line:#d8e4df;--paper:#fff;--orange:#e7813c}
+    *{box-sizing:border-box}body{margin:0;background:#f3f6f2;color:var(--ink);font-family:"Segoe UI","Microsoft JhengHei",sans-serif;font-size:15px;line-height:1.6}
+    header{border-bottom:1px solid var(--line);background:#fff}nav{max-width:1260px;margin:auto;padding:20px 32px;display:flex;justify-content:space-between;align-items:center;gap:20px}.brand{font-weight:800;letter-spacing:.03em}.brand span{display:inline-block;width:10px;height:22px;margin-right:12px;background:var(--orange);transform:skew(-15deg);vertical-align:middle}.local{font-size:12px;color:var(--muted);letter-spacing:.08em}
+    main{max-width:1260px;margin:auto;padding:38px 32px 50px}.intro{display:flex;align-items:end;justify-content:space-between;margin-bottom:28px;gap:24px}.eyebrow{color:var(--teal);font-size:12px;font-weight:700;letter-spacing:.13em;margin:0 0 8px}h1{font-size:34px;letter-spacing:-.04em;line-height:1.3;margin:0 0 10px}p{margin:0}.intro p{color:var(--muted)}.step-line{display:flex;gap:20px;font-size:12px;color:var(--muted);white-space:nowrap}.step-line b{color:var(--orange);margin-right:5px}
+    .layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(330px,.85fr);gap:24px;align-items:start}.card{background:var(--paper);border:1px solid var(--line);border-radius:16px;overflow:hidden}.card-head{padding:22px 26px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px}h2{margin:0;font-size:18px}.section-tag{font-size:12px;color:var(--muted)}.form-body{padding:26px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}.field{display:flex;flex-direction:column;gap:7px}label{font-weight:600;font-size:13px}.wide{grid-column:1/-1}input,select{width:100%;font:inherit;color:var(--ink);padding:11px 12px;background:#fbfcfa;border:1px solid #c7d6d0;border-radius:8px;min-height:46px}input:focus,select:focus{outline:3px solid #aee0d7;outline-offset:1px;border-color:var(--teal)}.hint{font-size:12px;color:var(--muted);font-weight:400}.divider{height:1px;background:var(--line);margin:26px 0}.subhead{font-size:13px;font-weight:700;margin-bottom:14px}.actions{display:flex;gap:10px;margin-top:25px}button{border:0;border-radius:8px;font:inherit;font-weight:700;cursor:pointer;padding:12px 18px;min-height:46px}button.primary{background:var(--teal);color:white;flex:1}button.secondary{color:var(--ink);background:#e8efeb}button:focus-visible{outline:3px solid var(--orange);outline-offset:2px}button:disabled{opacity:.45;cursor:not-allowed}fieldset{border:0;padding:0;margin:0;min-width:0}.note{margin-top:15px;font-size:12px;color:var(--muted)}
+    .status-body{padding:26px}.badge{background:#e6f2eb;color:var(--teal);font-size:12px;font-weight:700;padding:5px 10px;border-radius:30px}.status-title{font-size:24px;margin:0 0 10px;line-height:1.4}.status-message{color:var(--muted);min-height:48px;overflow-wrap:anywhere}.stats{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:22px}.stat{background:#f4f7f3;border-radius:10px;padding:16px}.stat span{display:block;color:var(--muted);font-size:12px}.stat strong{display:block;font-size:23px;margin-top:4px}.handoff{background:#fff5e9;border:1px solid #f0d5b6;border-radius:10px;padding:16px;margin-top:20px}.handoff strong{font-size:14px;color:#955120}.handoff p{font-size:13px;margin-top:5px;color:#735a42}.handoff button{background:#f2dfc7;width:100%;margin-top:14px;color:#643b20}.log-head{border-top:1px solid var(--line);padding:20px 26px 12px;display:flex;justify-content:space-between;align-items:center}.log-head h3{font-size:13px;margin:0}.log-head span{font-size:11px;color:var(--muted)}.events{padding:0 26px 22px;margin:0;list-style:none;max-height:320px;overflow:auto}.events li{font-size:12px;padding:10px 0;border-bottom:1px solid #edf1ec;overflow-wrap:anywhere}.events time{font-variant-numeric:tabular-nums;color:var(--muted);margin-right:10px}.error{padding:13px 16px;background:#fff0ed;border:1px solid #eec2ba;color:#963c2e;border-radius:10px;margin-bottom:20px}.error[hidden]{display:none}footer{margin-top:24px;color:var(--muted);font-size:12px}a{color:var(--teal)}
+    @media(max-width:900px){.layout{grid-template-columns:1fr}.intro{align-items:start;flex-direction:column}.step-line{white-space:normal}h1{font-size:29px}}@media(max-width:540px){main{padding:25px 16px}nav{padding:16px}.local{font-size:10px}.grid{grid-template-columns:1fr}.wide{grid-column:auto}.form-body,.status-body{padding:20px}.step-line{gap:12px;font-size:11px}.card-head{padding:18px 20px}.intro p{font-size:13px}}
+  </style>
+</head>
+<body>
+<header><nav><div class="brand"><span aria-hidden="true"></span>高鐵訂票助手</div><div class="local">LOCAL WORKSPACE · 本機執行</div></nav></header>
+<main>
+  <div class="intro"><div><p class="eyebrow">TAIWAN HIGH SPEED RAIL</p><h1>把行程準備好，等候出發。</h1><p>設定班次條件，協助查票、重試與填寫官方訂票頁。</p></div><div class="step-line"><span><b>01</b>設定行程</span><span><b>02</b>人工驗證</span><span><b>03</b>確認訂票</span></div></div>
+  <div id="error" class="error" role="alert" hidden></div>
+  <div class="layout">
+    <section class="card"><div class="card-head"><h2>你的行程</h2><span class="section-tag">單程 · 一般旅客</span></div>
+      <form id="booking-form" class="form-body">
+        <fieldset id="settings-fields"><div class="grid">
+          <div class="field"><label for="origin">出發站</label><select id="origin" name="origin">{% for station in stations %}<option value="{{ station }}" {% if settings.origin == station %}selected{% endif %}>{{ station }}</option>{% endfor %}</select></div>
+          <div class="field"><label for="destination">抵達站</label><select id="destination" name="destination">{% for station in stations %}<option value="{{ station }}" {% if settings.destination == station %}selected{% endif %}>{{ station }}</option>{% endfor %}</select></div>
+          <div class="field wide"><label for="date">搭乘日期</label><input type="date" id="date" name="date" value="{{ settings.date }}" required></div>
+          <div class="field"><label for="earliest">最早出發</label><input type="time" id="earliest" name="earliest" value="{{ settings.earliest }}" required></div>
+          <div class="field"><label for="latest">最晚出發</label><input type="time" id="latest" name="latest" value="{{ settings.latest }}" required></div>
+          <div class="field"><label for="adults">成人票</label><input type="number" id="adults" name="adults" min="0" max="10" value="{{ settings.adults }}" required></div>
+          <div class="field"><label for="children">孩童票</label><input type="number" id="children" name="children" min="0" max="10" value="{{ settings.children }}" required></div>
+          <div class="field"><label for="cabin">車廂</label><select id="cabin" name="cabin"><option value="standard" {% if settings.cabin == 'standard' %}selected{% endif %}>標準車廂</option><option value="business" {% if settings.cabin == 'business' %}selected{% endif %}>商務車廂</option></select></div>
+          <div class="field"><label for="seat">座位偏好</label><select id="seat" name="seat"><option value="none" {% if settings.seat == 'none' %}selected{% endif %}>不指定</option><option value="window" {% if settings.seat == 'window' %}selected{% endif %}>靠窗</option><option value="aisle" {% if settings.seat == 'aisle' %}selected{% endif %}>靠走道</option></select></div>
+          <div class="field wide"><label for="train_numbers">指定車次 <span class="hint">選填，以逗號分隔</span></label><input id="train_numbers" name="train_numbers" value="{{ settings.train_numbers }}" placeholder="例如：0813, 0815" maxlength="200"><span class="hint">只選擇符合日期、時段及車次條件的班次；座位偏好以官方配位為準。</span></div>
+        </div><div class="divider"></div><div class="subhead">執行設定</div><div class="grid">
+          <div class="field wide"><label for="start_at">預約啟動時間 <span class="hint">臺灣時間，留白立即開始</span></label><input type="datetime-local" id="start_at" name="start_at" value="{{ (settings.start_at or '')[:16] }}"><span class="hint">需保持控制台服務及電腦運作；不會設定 Windows 排程。</span></div>
+          <div class="field"><label for="interval_seconds">重試間隔（秒）</label><input type="number" id="interval_seconds" name="interval_seconds" min="15" max="600" value="{{ settings.interval_seconds }}" required></div>
+          <div class="field"><label for="max_attempts">最多查詢次數</label><input type="number" id="max_attempts" name="max_attempts" min="1" max="100" value="{{ settings.max_attempts }}" required></div>
+          <div class="field wide"><label for="max_minutes">最長執行時間（分鐘）</label><input type="number" id="max_minutes" name="max_minutes" min="1" max="180" value="{{ settings.max_minutes }}" required></div>
+        </div></fieldset>
+        <div class="actions"><button type="submit" class="primary" id="start-button">啟動訂票助手</button><button type="button" class="secondary" id="stop-button" disabled>停止</button></div>
+        <p class="note">只保存行程設定。旅客及付款資料請直接在官方頁面填寫。再次啟動前，請先關閉上一個助手專用訂票瀏覽器。</p>
+      </form>
+    </section>
+    <aside class="card"><div class="card-head"><h2>執行狀態</h2><span class="badge" id="connection">連線中</span></div><div class="status-body">
+      <h3 class="status-title" id="phase">準備你的下一段旅程</h3><p class="status-message" id="message" aria-live="polite">載入控制台狀態中…</p>
+      <div class="stats"><div class="stat"><span>已查詢次數</span><strong id="attempts">0</strong></div><div class="stat"><span>訂票瀏覽器</span><strong id="browser">尚未開啟</strong></div></div>
+      <div class="handoff"><strong>需要你完成的步驟</strong><p>瀏覽器開啟後，請自行完成驗證碼或驗證，再按下方按鈕。選到班次後，由你確認旅客資料、送出最後訂位及付款。</p><button id="resume-button" type="button" disabled>已完成人工步驟，繼續</button></div>
+    </div><div class="log-head"><h3>執行紀錄</h3><span>最新在上</span></div><ol id="events" class="events"><li>尚無執行紀錄。</li></ol></aside>
+  </div>
+  <footer>此助手不保證取得車票。票價、餘位及訂位結果以 <a href="https://irs.thsrc.com.tw/IMINT/" target="_blank" rel="noopener noreferrer">台灣高鐵官方訂票網站</a> 為準。</footer>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const csrf = document.querySelector('meta[name="csrf-token"]').content;
+  const names = {idle:'尚未開始',scheduled:'等候預約時間',starting:'正在準備瀏覽器',opening:'正在開啟訂票頁',filling:'正在填寫行程',captcha:'請完成人工驗證',waiting_captcha:'請完成人工驗證',needs_attention:'需要人工處理',limit:'已達執行上限',waiting_human:'等待人工操作',human_required:'等待人工操作',searching:'正在查詢班次',selecting:'正在選擇班次',retrying:'等待下一次查詢',waiting_retry:'等待下一次查詢',handoff:'已交由你完成訂位',passenger:'請確認旅客資料',ready:'請完成最後訂位',stopping:'正在停止',stopped:'已停止',completed:'流程已結束',finished:'流程已結束',exhausted:'已達執行上限',error:'需要處理錯誤'};
+  let busy = false, latest = null;
+  function error(message) { $('error').textContent = message || ''; $('error').hidden = !message; }
+  function buttons() {const running = !!latest?.running; $('settings-fields').disabled=running||busy; $('start-button').disabled=running||busy; $('stop-button').disabled=!running||busy; $('resume-button').disabled=!running||busy||!['captcha','needs_attention'].includes(latest?.phase);}
+  function render(data) {
+    latest=data; $('connection').textContent='本機已連線'; $('phase').textContent=names[data.phase] || '執行中'; $('message').textContent=data.message || '設定行程後即可啟動。'; $('attempts').textContent=String(data.attempts ?? 0); $('browser').textContent=data.browser_open?'已開啟':'尚未開啟'; buttons();
+    const list=$('events'); list.replaceChildren();
+    for (const event of [...(data.events || [])].reverse().slice(0,80)) { const item=document.createElement('li'); const time=document.createElement('time'); time.textContent=event.time || ''; item.append(time, document.createTextNode(event.message || '')); list.append(item); }
+    if (!list.childNodes.length) {const item=document.createElement('li'); item.textContent='尚無執行紀錄。'; list.append(item);}
+  }
+  async function call(path, body) {
+    const response=await fetch(path,{method:body===undefined?'GET':'POST',headers:body===undefined?{}:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:body===undefined?undefined:JSON.stringify(body),cache:'no-store'});
+    let data; try {data=await response.json();} catch {throw new Error('無法讀取控制台回應，請確認本機服務仍在執行。');}
+    if(!response.ok) throw new Error(data.error || '操作失敗，請稍後再試。'); return data;
+  }
+  async function action(path, body) {if(busy)return; busy=true; error(''); buttons(); try {const data=await call(path,body); render(data); if(data.warning)error(data.warning);} catch(e){error(e.message);} finally {busy=false;buttons();}}
+  $('booking-form').addEventListener('submit',event=>{event.preventDefault();const data=Object.fromEntries(new FormData(event.currentTarget));for(const key of ['adults','children','interval_seconds','max_attempts','max_minutes'])data[key]=Number(data[key]);action('/api/start',data);});
+  $('stop-button').addEventListener('click',()=>action('/api/stop',{})); $('resume-button').addEventListener('click',()=>action('/api/resume',{}));
+  async function poll(){try{render(await call('/api/status'));}catch(e){$('connection').textContent='連線中斷';error(e.message);}finally{setTimeout(poll,2000);}}poll();
+</script>
+</body></html>
+
