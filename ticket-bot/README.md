@@ -6,6 +6,7 @@
 - `kktix`
 - `vieshow`
 - `showtimes`
+- `thsr` 高鐵單程訂票助手（人工驗證碼／最終訂位接手）
 - `Ticketmaster` 關鍵字監控
 
 目前專案同時提供：
@@ -17,6 +18,43 @@
 
 VieShow 的圖形介面說明請看 [README_VIESHOW.md](./README_VIESHOW.md)。
 秀泰獨立系統請看 [showtimes_bot/README.md](./showtimes_bot/README.md)。
+高鐵獨立控制台請看 [thsr_bot/README.md](./thsr_bot/README.md)，雙擊 `thsr_bot/launch.bat` 啟動。
+
+## 影城搶票（派遣板：威秀＋秀泰＋美麗華）
+
+雙擊 `cinema_app\start_cinema_app.bat`，開啟 http://127.0.0.1:5100 。
+
+桌面 App：執行一次 `.venv\Scripts\python.exe -m cinema_app.app --install-shortcut`，桌面會多一個「影城搶票」捷徑
+（沒有黑色視窗；關掉視窗且沒有 bot 在跑時程式自動結束，紀錄寫在 `logs\cinema_app.log`）。
+
+同時開很多隻 bot：每隻 bot 的 Chrome 以精簡參數啟動（約省 30% 記憶體，`TICKET_BOT_CHROME_LEAN=0` 可關閉）；
+控制台會自動暫停秀泰頁面的無限循環 loading 動畫，否則每個 Chrome 會空燒約 1 顆 CPU 核心（`CINEMA_APP_CALM=0` 可關閉）。
+兩者都在下次啟動控制台／下次開啟 Chrome 時生效。
+
+- **派遣板（主畫面）**：所有 bot 依影城分組，每隻一張卡片，顯示狀態、場次與張數、最新一行紀錄，
+  可直接開啟 Chrome／開始／停止／跳到 Chrome。上方顯示幾隻執行中、幾隻已搶到。
+- **派出 bot**：按「＋ 派出 bot」選影城，會建立一隻使用獨立 Chrome 的 bot 並進入它的設定頁；
+  登入、抓場次、選張數後開始。之後在派遣板按「開始」會沿用它存好的設定。
+- **bot 設定頁**：點卡片進入，完整設定與執行紀錄都在這裡；左側可切換其他 bot，「←」回派遣板。
+  各影城特有的設定（威秀的已存案件與重置、秀泰的選位模式與座位避讓）只在該影城的 bot 顯示。
+  美麗華的設定頁是照它提供的欄位自動畫出來的。自己派出的 bot 可以改名（威秀、美麗華）與收回（三家都可以），各家的主要任務不能。
+- Discord 設定所有 bot 共用（存一次、只送一則測試）。
+
+其他說明：
+
+- **一家影城一隻 BOT**：流程、設定、測試都在它自己的資料夾，派遣板只透過共同合約（`src/ticket_bot/contract.py`）
+  跟它講話，所以改某一家只需要動那一家。每家的轉接檔：威秀 `src/ticket_bot/web/contract.py`、
+  秀泰 `showtimes_bot/contract.py`、美麗華 `miramar_bot/contract.py`。
+- **設定畫面也在各家自己的資料夾**：威秀是 `src/ticket_bot/web/static/dispatch_panel.html`／`.js`，
+  秀泰是 `showtimes_bot/static/dispatch_panel.html`／`.js`；派遣板只負責載入。美麗華沒有自己的畫面，
+  改 `miramar_bot/contract.py` 的 `FIELDS` 就會改到它的設定頁。改完畫面重新整理派遣板即可，改 `contract.py` 要重開。
+  接新的影城：在它的資料夾寫一個 `contract.py`，到 `cinema_app/app.py` 的 `default_bots` 與
+  `tests/test_bot_contract.py` 的 `BUILDERS` 各加一行。某一家載入失敗只會少那一家，其他照常。
+- 各家的訂票流程與原本的 API 沒有改動；威秀、秀泰的 API 在同一個程序內掛在 `/v` 與 `/s`（給它們自己的設定頁用），只占用 5100 一個埠。
+- 威秀設定存在伺服器；秀泰設定沿用原本做法存在瀏覽器，換到 5100 後需重新填一次。
+- 舊的 `start_web.bat`（5000）、`showtimes_bot\start_showtimes_web.bat`（5050）與美麗華自己的控制台（5080）仍可單獨使用，
+  但不要和派遣板同時開：兩邊會各自操作同一個 Chrome。派遣板偵測到時會顯示提醒。
+- 測試：`.venv\Scripts\python.exe -m pytest -q tests/test_cinema_app.py tests/test_bot_contract.py`
 
 ## 快速開始
 

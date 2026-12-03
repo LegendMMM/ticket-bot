@@ -3,273 +3,55 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ShowTimes Takeover Console</title>
-  <style>
-    :root {
-      --bg0: #eef2ec;
-      --bg1: #f7fbf5;
-      --ink: #1f2b22;
-      --muted: #5f7265;
-      --card: #ffffff;
-      --line: #d3ddcf;
-      --accent: #db6a2a;
-      --accent2: #f2a03d;
-      --ok: #1f9e61;
-      --err: #d34b4b;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      background:
-        radial-gradient(1000px 400px at -10% -20%, #f6e6cf 0%, transparent 60%),
-        radial-gradient(900px 380px at 120% 0%, #dbe8d4 0%, transparent 60%),
-        linear-gradient(180deg, var(--bg1), var(--bg0));
-      color: var(--ink);
-      font-family: "Segoe UI", "Noto Sans TC", sans-serif;
-    }
-    .page {
-      max-width: 1280px;
-      margin: 0 auto;
-      padding: 24px 16px 28px;
-    }
-    .hero {
-      padding: 20px;
-      border: 1px solid var(--line);
-      border-radius: 18px;
-      background: linear-gradient(130deg, #fff8ef, #f3f8f0);
-      box-shadow: 0 8px 24px rgba(40, 60, 40, 0.08);
-      margin-bottom: 16px;
-    }
-    .hero h1 {
-      margin: 6px 0 8px;
-      font-size: clamp(1.4rem, 3vw, 2.2rem);
-      color: #6a3d1f;
-    }
-    .hero p {
-      margin: 0;
-      color: var(--muted);
-      line-height: 1.65;
-    }
-    .grid {
-      display: grid;
-      grid-template-columns: minmax(420px, 620px) 1fr;
-      gap: 16px;
-    }
-    .card {
-      border: 1px solid var(--line);
-      border-radius: 16px;
-      background: var(--card);
-      box-shadow: 0 8px 20px rgba(40, 60, 40, 0.08);
-      padding: 16px;
-    }
-    .card h2 {
-      margin: 0 0 10px;
-      font-size: 1.05rem;
-      color: #51321d;
-    }
-    .hint {
-      color: var(--muted);
-      font-size: 0.84rem;
-      line-height: 1.5;
-      margin-bottom: 12px;
-    }
-    .row {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 10px;
-    }
-    .field {
-      margin-bottom: 11px;
-    }
-    .field label {
-      display: block;
-      margin: 0 0 5px;
-      font-size: 0.84rem;
-      color: var(--muted);
-    }
-    input, select, button {
-      font: inherit;
-    }
-    input, select {
-      width: 100%;
-      padding: 10px 11px;
-      border: 1px solid var(--line);
-      border-radius: 11px;
-      background: #fdfefe;
-      color: var(--ink);
-    }
-    input:focus, select:focus {
-      outline: none;
-      border-color: var(--accent);
-      box-shadow: 0 0 0 3px rgba(219, 106, 42, 0.14);
-    }
-    .check {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      margin: 8px 0 12px;
-      color: #3a4a40;
-    }
-    .check input {
-      width: auto;
-      transform: scale(1.15);
-    }
-    .actions {
-      display: flex;
-      gap: 10px;
-      flex-wrap: wrap;
-      margin-top: 8px;
-    }
-    button {
-      border: 0;
-      border-radius: 999px;
-      padding: 10px 16px;
-      cursor: pointer;
-      font-weight: 700;
-    }
-    button:disabled {
-      cursor: not-allowed;
-      opacity: 0.5;
-    }
-    .btn-primary {
-      color: #fff;
-      background: linear-gradient(135deg, var(--accent), var(--accent2));
-    }
-    .btn-secondary {
-      color: #fff;
-      background: #5b6f62;
-    }
-    .btn-danger {
-      color: #fff;
-      background: #b54343;
-    }
-    .status {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      background: #f8fbf8;
-      padding: 11px 12px;
-      margin-bottom: 12px;
-    }
-    .dot {
-      width: 12px;
-      height: 12px;
-      border-radius: 99px;
-      background: #8ea098;
-      flex: 0 0 auto;
-    }
-    .dot.running { background: var(--accent); }
-    .dot.success { background: var(--ok); }
-    .dot.error { background: var(--err); }
-    .dot.stopped { background: #6b768f; }
-    .mode {
-      margin-left: auto;
-      font-size: 0.78rem;
-      color: var(--muted);
-      background: #edf4ec;
-      border-radius: 999px;
-      padding: 5px 10px;
-    }
-    .logs {
-      min-height: 520px;
-      max-height: 650px;
-      overflow: auto;
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      background: #0f1a13;
-      color: #d8efde;
-      font-family: "Cascadia Code", "Consolas", monospace;
-      font-size: 0.84rem;
-      line-height: 1.6;
-      padding: 10px;
-    }
-    .log-item { white-space: pre-wrap; word-break: break-word; }
-    .showtime-row {
-      display: grid;
-      grid-template-columns: 1fr auto;
-      gap: 8px;
-      align-items: center;
-    }
-    .discord-status {
-      margin-top: 8px;
-      color: var(--muted);
-      font-size: .84rem;
-      line-height: 1.5;
-    }
-    .timing-card {
-      margin-top: 16px;
-    }
-    .timing-grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 10px;
-    }
-    .timing-group {
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      background: #f8fbf8;
-      padding: 12px;
-    }
-    .timing-group h3 {
-      margin: 0 0 10px;
-      color: #51321d;
-      font-size: .92rem;
-    }
-    .timing-group .field:last-child {
-      margin-bottom: 0;
-    }
-    @media (max-width: 980px) {
-      .grid, .row, .showtime-row, .timing-grid { grid-template-columns: 1fr; }
-      .actions { flex-direction: column; }
-      .actions button { width: 100%; }
-      .logs { min-height: 320px; }
-    }
-  </style>
+  <title>{{ job_name|default('主要任務') }} · 秀泰搶票控制台</title>
+  <link rel="stylesheet" href="/static/workspace.css?v=1">
 </head>
 <body>
   <div class="page">
-    <section class="hero">
-      <div style="font-size:.78rem; letter-spacing:.14em; text-transform:uppercase; color:#8d5629; font-weight:700;">ShowTimes takeover-first</div>
-      <h1>秀泰搶票 Web 控制台</h1>
-      <p>接管秀泰專用 Chrome 分頁後，鎖定指定場次、選票種與座位；抵達確認訂單頁就立即停止並通知，送出訂單與付款全部由你手動完成。</p>
+    <header class="hero">
+      <a class="brand" href="/" aria-label="秀泰搶票控制台，主要任務"><span class="brand-mark" aria-hidden="true">S</span><span>秀泰搶票<span class="brand-caption">控制台</span></span></a>
+      <div class="view-switch" role="group" aria-label="控制台模式">
+        <button id="mode-focus" type="button" aria-pressed="true" onclick="setConsoleMode('focus')">專注搶票</button>
+        <button id="mode-overview" type="button" aria-pressed="false" onclick="setConsoleMode('overview')">多任務監看</button>
+      </div>
+      <div class="hero-note">{% if preview_mode|default(false) %}介面預覽 · 不連線秀泰或 Discord{% else %}普通模式 · 確認訂單頁停止{% endif %}</div>
+    </header>
+
+    <div class="workspace" id="console-workspace" data-view="focus">
+
+    <section class="card jobs-card" aria-labelledby="jobs-heading">
+      <h2 id="jobs-heading">我的任務</h2>
+      <div class="jobs-list" id="jobs-list" aria-label="任務清單"><span class="job-meta">讀取任務中…</span></div>
+      <div class="job-create">
+        <input id="new_job_name" type="text" maxlength="60" aria-label="新任務名稱" placeholder="新任務名稱">
+        <button class="btn-secondary" id="btn-create-job" type="button" onclick="createJob()">新增任務</button>
+      </div>
+      <div class="jobs-message" id="jobs-message" role="status"></div>
+      <details class="sidebar-help"><summary>多開與避讓說明</summary>
+        <p class="hint">每個任務使用獨立 Chrome、設定與 Log，可搶同場或不同場；一個任務完成不會停止其他任務。新視窗需自行登入同一會員，不會複製登入資料。同會員同時訂票是否互相影響仍待實測。</p>
+        <p class="hint">切換或新增不會自動開搶。同場自動選位共用座位避讓紀錄；手動選位無法避免你自行點到相同座位。重新開始任務、確認選位失敗，或完成後離開訂票流程時，會自動清除對應舊紀錄。「清除避讓」執行中也能按，只清除本機舊紀錄，正在選位或保留中的座位仍會避讓；不會取消秀泰訂票，也不會停止或重啟任務。任務清單會保留，重啟服務後回到待命；本機座位保留紀錄則會清空。</p>
+      </details>
     </section>
 
-    <div class="grid">
-      <section class="card">
-        <h2>Takeover 設定</h2>
-        <div class="hint">先登入秀泰並停在目標特別場的場次頁，再按 Start Takeover；指定場次尚未出現時不會誤點其他場。</div>
-
-        <div class="row">
-          <div class="field">
-            <label for="debug_port">Chrome Debug Port</label>
-            <input id="debug_port" type="number" min="1" step="1" value="9333">
-          </div>
-          <div class="field">
-            <label for="page_url_substring">Page URL Filter</label>
-            <input id="page_url_substring" type="text" value="showtimes.com.tw/ticketing">
-          </div>
-        </div>
+    <main class="main-column">
+      <div class="page-heading"><h1>{{ job_name|default('主要任務') }}</h1><span class="task-port">Chrome {{ debug_port|default(9333) }}</span></div>
+      <section class="card setup-card">
+        <div class="setup-toolbar"><h2>搶票設定</h2><button class="btn-secondary launch-button" id="btn-launch" type="button" onclick="launchBrowser()">開啟秀泰 Chrome</button></div>
 
         <div class="field">
-          <label for="event_name">Event Name</label>
-          <input id="event_name" type="text" value="ShowTimes Takeover">
-        </div>
-
-        <div class="field">
-          <label for="showtime_selector">Showtime</label>
+          <label for="showtime_selector">選擇場次</label>
           <div class="showtime-row">
             <select id="showtime_selector">
-              <option value="">Load showtimes first</option>
+              <option value="">請先讀取 Chrome 裡的場次</option>
             </select>
-            <button class="btn-secondary" id="btn-refresh-showtimes" type="button" onclick="loadShowtimes()">Refresh</button>
+            <button class="btn-secondary" id="btn-refresh-showtimes" type="button" onclick="loadShowtimes()">讀取場次</button>
           </div>
         </div>
 
+        <p class="hint setup-hint">先登入並停在目標場次頁。開始前會重新核對，不會改搶其他場。</p>
         <div class="row">
           <div class="field">
-            <label for="ticket_count">Ticket Count</label>
+            <label for="ticket_count">張數</label>
             <select id="ticket_count">
               <option value="1">1</option>
               <option value="2" selected>2</option>
@@ -280,28 +62,64 @@
             </select>
           </div>
           <div class="field">
-            <label for="ticket_type">Ticket Type</label>
+            <label for="ticket_type">票種</label>
             <select id="ticket_type">
-              <option value="full" selected>full</option>
-              <option value="student">student</option>
-              <option value="child">child</option>
-              <option value="senior">senior</option>
-              <option value="love">love</option>
+              <option value="full" selected>全票</option>
+              <option value="student">學生票</option>
+              <option value="child">兒童票</option>
+              <option value="senior">敬老票</option>
+              <option value="love">愛心票</option>
             </select>
           </div>
         </div>
 
         <div class="field">
+          <label for="seat_selection_mode">選位模式</label>
+          <select id="seat_selection_mode" onchange="updateSeatModeFields()">
+            <option value="manual">手動選位</option>
+            <option value="center_auto" selected>自動中央（系統判斷）</option>
+            <option value="center_anchor">指定中央座位（螺旋搜尋）</option>
+            <option value="top_right">搶票模式（最右上角優先）</option>
+          </select>
+          <div class="hint">中央優先連號；最右上角不等待連號。</div>
+        </div>
+        <div class="field" id="seat_anchor_field" hidden>
+          <label for="seat_anchor">螺旋搜尋起點</label>
+          <input id="seat_anchor" type="text" inputmode="numeric" placeholder="例如：4排8號 或 4-8">
+          <div class="hint">指定座位已售出時仍會以它為中心向外找；該座位不存在時改用自動中央並發 Discord 警告。</div>
+        </div>
+        <label class="check"><input id="skip_concessions" type="checkbox" checked>自動略過加購頁（之後到確認訂單頁即停止）</label>
+
+        <div class="quick-timings">
+          <div class="field"><label for="seat_release_retry_seconds">無位重刷（秒）</label><input class="timing-input" id="seat_release_retry_seconds" type="number" min="0.05" max="600" step="0.05" value="0.2"></div>
+          <div class="field"><label for="ticket_next_retry_seconds">送出後等待（秒）</label><input class="timing-input" id="ticket_next_retry_seconds" type="number" min="0.05" max="600" step="0.05" value="30"></div>
+        </div>
+        <p class="hint compact-hint">設定於下次開始套用；執行中鎖定。</p>
+      </section>
+
+      <details class="card advanced-card">
+        <summary><span>開賣時間與進階連線</span><span class="summary-note">選填</span></summary>
+        <div class="details-body">
+        <div class="field">
           <label for="sale_time">開賣時間（台灣時間，可留空）</label>
           <input id="sale_time" type="datetime-local" step="1">
           <div class="hint">留空時會依秀泰的未開賣提示持續重試；填寫時間只用來調整重試速度，不會只點一次。</div>
         </div>
+        <div class="field"><label for="event_name">活動名稱（通知用）</label><input id="event_name" type="text" value="ShowTimes Takeover"></div>
+        <div class="row">
+          <div class="field"><label for="debug_port">Chrome 專用連線埠</label><input id="debug_port" type="number" min="1" step="1" value="{{ debug_port|default(9333) }}" readonly aria-describedby="debug_port_hint"><div class="hint" id="debug_port_hint">此任務專用連線埠，不與其他任務共用。</div></div>
+          <div class="field"><label for="page_url_substring">分頁網址篩選</label><input id="page_url_substring" type="text" value="showtimes.com.tw/ticketing"></div>
+        </div>
+        </div>
+      </details>
 
-        <label class="check"><input id="manual_seat_selection" type="checkbox">手動選位（不勾選＝主動快速搶可用座位）</label>
-        <label class="check"><input id="skip_concessions" type="checkbox" checked>自動略過加購頁（之後到確認訂單頁即停止）</label>
-
+      <details class="card advanced-card">
+        <summary><span>Discord 通知</span><span class="summary-note">所有任務共用</span></summary>
+        <div class="details-body">
         <div class="field">
-          <label for="discord_webhook_url">Discord 通知</label>
+          <label for="discord_webhook_url">通知設定</label>
+          <div class="hint">通知開關與 Webhook 為全部任務共用；每個任務的結果通知會附上任務名稱。</div>
+          <button class="btn-secondary" id="btn-discord-toggle" type="button" onclick="toggleDiscord()">Discord 通知：讀取中</button>
           <div class="showtime-row">
             <input id="discord_webhook_url" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/...">
             <button class="btn-secondary" id="btn-discord" type="button" onclick="configureDiscord()">儲存並測試</button>
@@ -309,29 +127,12 @@
           <div class="discord-status" id="discord_status">Webhook 尚未設定。成功後會儲存在秀泰專用 .env。</div>
         </div>
 
-        <div class="actions">
-          <button class="btn-secondary" id="btn-launch" type="button" onclick="launchBrowser()">開啟秀泰 Chrome</button>
-          <button class="btn-primary" id="btn-start" type="button" onclick="startBot()">開始接手</button>
-          <button class="btn-danger" id="btn-stop" type="button" onclick="stopBot()" disabled>停止</button>
         </div>
-      </section>
+      </details>
 
-      <section class="card">
-        <h2>狀態與 Log</h2>
-        <div class="status">
-          <div class="dot" id="status_dot"></div>
-          <div>
-            <div id="status_text">待命</div>
-            <div style="font-size:.82rem;color:var(--muted);" id="status_meta">等待開始</div>
-          </div>
-          <div class="mode" id="status_mode">mode: idle</div>
-        </div>
-        <div class="logs" id="logs"><div class="log-item">Waiting for logs...</div></div>
-      </section>
-    </div>
-
-    <section class="card timing-card">
-      <h2>重試秒數設定</h2>
+    <details class="card timing-card advanced-card">
+      <summary><span>重試秒數設定</span><span class="summary-note">進階</span></summary>
+      <div class="details-body">
       <div class="hint">按「開始接手」時套用，並自動記住在這個瀏覽器。執行中會鎖定；數字越小請求越頻繁，最低限制為 0.05 秒。</div>
       <div class="timing-grid">
         <div class="timing-group">
@@ -353,10 +154,6 @@
         <div class="timing-group">
           <h3>場次與座位</h3>
           <div class="field">
-            <label for="seat_release_retry_seconds">無位置重刷等待（秒）</label>
-            <input class="timing-input" id="seat_release_retry_seconds" type="number" min="0.05" max="600" step="0.05" value="0.2">
-          </div>
-          <div class="field">
             <label for="seat_stale_refresh_seconds">座位頁重整等待（秒）</label>
             <input class="timing-input" id="seat_stale_refresh_seconds" type="number" min="0.05" max="600" step="0.05" value="1">
           </div>
@@ -373,10 +170,6 @@
             <input class="timing-input" id="ticket_status_scan_seconds" type="number" min="0.05" max="600" step="0.05" value="0.2">
           </div>
           <div class="field">
-            <label for="ticket_next_retry_seconds">票種送出後等待（秒）</label>
-            <input class="timing-input" id="ticket_next_retry_seconds" type="number" min="0.05" max="600" step="0.05" value="30">
-          </div>
-          <div class="field">
             <label for="concessions_next_retry_seconds">加購頁送出後等待（秒）</label>
             <input class="timing-input" id="concessions_next_retry_seconds" type="number" min="0.05" max="600" step="0.05" value="45">
           </div>
@@ -389,11 +182,181 @@
       <div class="actions">
         <button class="btn-secondary" id="btn-reset-timings" type="button" onclick="resetTimingSettings()">恢復預設秒數</button>
       </div>
+      </div>
+    </details>
+    </main>
+
+    <aside class="monitor-column" aria-label="任務操作與狀態">
+      <section class="card monitor-card">
+        <h2>目前任務</h2>
+        <div class="status" role="status" aria-live="polite">
+          <div class="dot" id="status_dot"></div>
+          <div><div id="status_text">待命</div><div id="status_meta">等待開始</div></div>
+        </div>
+        <div class="mode" id="status_mode">等待接手</div>
+        <p class="connection-notice" id="connection_notice" role="status" hidden></p>
+        <div class="actions run-actions">
+          <button class="btn-primary" id="btn-start" type="button" onclick="startBot()">開始接手</button>
+          <button class="btn-danger" id="btn-stop" type="button" onclick="stopBot()" disabled>停止</button>
+        </div>
+        <details class="safety-note"><summary>抵達確認訂單頁即停止 · 尚未付款</summary><p>接管秀泰專用 Chrome 分頁後，鎖定指定場次、選票種與座位；抵達確認訂單頁就停止點擊，網址穩定 3 秒後通知完成，送出訂單與付款全部由你手動完成。</p></details>
+      </section>
+      <details class="card log-card" open>
+        <summary><span>執行紀錄</span><span class="summary-note">Log</span></summary>
+        <div class="log-toolbar"><label class="check"><input id="log_follow" type="checkbox" checked onchange="followLatestLogs()">跟隨最新</label></div>
+        <div class="logs" id="logs" tabindex="0" aria-label="執行紀錄"><div class="log-item">等待執行紀錄…</div></div>
+      </details>
+    </aside>
+    <section id="overview-panel" aria-labelledby="overview-heading" hidden>
+      <div class="overview-toolbar"><div><h1 id="overview-heading">多任務監看</h1><p>每 2 秒讀取本機狀態 · 不會額外重刷秀泰網站</p></div><label class="check"><input id="overview-follow" type="checkbox" checked onchange="followOverviewLogs()">跟隨最新</label></div>
+      <p id="overview-notice" class="connection-notice" role="status" hidden></p>
+      <div id="overview-grid" class="overview-grid"><p class="empty-state">正在讀取任務；可隨時切回專注搶票。</p></div>
     </section>
+    </div>
   </div>
 
   <script>
+    const jobId = {{ job_id|default('default')|tojson }};
+    const jobName = {{ job_name|default('主要任務')|tojson }};
+    const jobDebugPort = {{ debug_port|default(9333)|tojson }};
+    const apiPrefix = {{ api_prefix|default('')|tojson }};
     let pollTimer = null;
+    let pollInFlight = false;
+    let currentJobRunning = false;
+    let persistFormEnabled = true;
+    const clearingReservations = new Set();
+    let jobsFingerprint = "";
+    let logsFingerprint = "";
+    let currentConsoleMode = "focus";
+    let latestJobs = [];
+    let overviewPollInFlight = false;
+    let nextOverviewAt = 0;
+    let overviewMembership = "";
+    const overviewCards = new Map();
+    const consoleModeKey = "showtimes_console_mode_v1";
+
+    function setConsoleMode(mode) {
+      currentConsoleMode = mode === "overview" ? "overview" : "focus";
+      document.getElementById("console-workspace").dataset.view = currentConsoleMode;
+      document.getElementById("overview-panel").hidden = currentConsoleMode !== "overview";
+      document.getElementById("mode-focus").setAttribute("aria-pressed", String(currentConsoleMode === "focus"));
+      document.getElementById("mode-overview").setAttribute("aria-pressed", String(currentConsoleMode === "overview"));
+      try { localStorage.setItem(consoleModeKey, currentConsoleMode); } catch (_) {}
+      nextOverviewAt = 0;
+      if (currentConsoleMode === "overview") void refreshOverview(latestJobs);
+    }
+
+    function loadConsoleMode() {
+      let mode = "focus";
+      try { mode = localStorage.getItem(consoleModeKey) || "focus"; } catch (_) {}
+      setConsoleMode(mode);
+    }
+
+    function overviewCard(job) {
+      let parts = overviewCards.get(job.id);
+      if (!parts) {
+        const card = document.createElement("article");
+        card.className = "overview-job";
+        const header = document.createElement("header");
+        const title = document.createElement("h2");
+        const link = document.createElement("a");
+        link.className = "open-job";
+        link.textContent = "操作此任務";
+        link.addEventListener("click", () => {
+          try { localStorage.setItem(consoleModeKey, "focus"); } catch (_) {}
+        });
+        const meta = document.createElement("p");
+        meta.className = "overview-meta";
+        const status = document.createElement("strong");
+        status.className = "overview-state";
+        const updated = document.createElement("span");
+        updated.className = "overview-updated";
+        const strip = document.createElement("div");
+        strip.className = "overview-status-row";
+        strip.append(status, updated);
+        const warning = document.createElement("p");
+        warning.className = "connection-notice";
+        warning.hidden = true;
+        warning.setAttribute("role", "status");
+        const logs = document.createElement("div");
+        logs.className = "logs overview-logs";
+        logs.setAttribute("tabindex", "0");
+        header.append(title, link);
+        card.append(header, meta, strip, warning, logs);
+        parts = {card, title, link, meta, status, updated, warning, logs, fingerprint: null};
+        overviewCards.set(job.id, parts);
+      }
+      parts.title.textContent = job.name || job.id;
+      parts.link.href = jobPageUrl(job);
+      parts.link.setAttribute("aria-label", `操作任務 ${job.name || job.id}`);
+      parts.logs.setAttribute("aria-label", `${job.name || job.id} 執行紀錄`);
+      parts.meta.textContent = `Chrome ${job.debug_port} · 本機避讓 ${Number(job.reservation_count) || 0} 席`;
+      return parts;
+    }
+
+    function followOverviewLogs() {
+      if (!document.getElementById("overview-follow").checked) return;
+      overviewCards.forEach(parts => { parts.logs.scrollTop = parts.logs.scrollHeight; });
+    }
+
+    async function fetchJobStatus(job) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      try {
+        const prefix = job.id === "default" ? "" : `/jobs/${encodeURIComponent(job.id)}`;
+        const response = await fetch(`${prefix}/api/status`, {signal: controller.signal});
+        if (!response.ok) throw new Error("status unavailable");
+        const data = await response.json();
+        if (!data || typeof data.status !== "string" || !Array.isArray(data.logs)) throw new Error("invalid status");
+        return data;
+      } finally { clearTimeout(timeout); }
+    }
+
+    async function refreshOverview(jobs) {
+      if (currentConsoleMode !== "overview" || overviewPollInFlight || Date.now() < nextOverviewAt) return;
+      if (!jobs.length) {
+        overviewCards.clear();
+        overviewMembership = "";
+        document.getElementById("overview-grid").textContent = "尚無可監看的任務。可由上方新增任務。";
+        return;
+      }
+      overviewPollInFlight = true;
+      nextOverviewAt = Date.now() + 2000;
+      const membership = JSON.stringify(jobs.map(job => job.id));
+      const grid = document.getElementById("overview-grid");
+      if (membership !== overviewMembership) {
+        overviewMembership = membership;
+        const liveIds = new Set(jobs.map(job => job.id));
+        for (const id of overviewCards.keys()) if (!liveIds.has(id)) overviewCards.delete(id);
+        grid.replaceChildren();
+        jobs.forEach(job => grid.appendChild(overviewCard(job).card));
+      }
+      try {
+        await Promise.allSettled(jobs.map(async job => {
+          const parts = overviewCard(job);
+          try {
+            const data = await fetchJobStatus(job);
+            const labels = {idle:"待命", running:"執行中", starting:"啟動中", success:"已到確認訂單頁 · 尚未付款", error:"未完成，請查看紀錄", stopped:"已停止"};
+            parts.status.textContent = labels[data.status] || data.status;
+            parts.status.dataset.state = data.status;
+            parts.updated.textContent = `更新 ${new Date().toLocaleTimeString("zh-TW", {hour12:false})}`;
+            parts.warning.hidden = true;
+            const lines = data.logs.slice(-80);
+            const fingerprint = JSON.stringify(lines);
+            if (fingerprint !== parts.fingerprint) {
+              parts.fingerprint = fingerprint;
+              const previousScroll = parts.logs.scrollTop;
+              parts.logs.textContent = lines.length ? lines.join("\n") : "尚無紀錄。切至此任務設定後開始接手。";
+              parts.logs.scrollTop = document.getElementById("overview-follow").checked ? parts.logs.scrollHeight : previousScroll;
+            }
+          } catch (_) {
+            parts.warning.textContent = "讀取失敗，保留最後狀態與紀錄；不代表任務已停止。將自動重試。";
+            parts.warning.hidden = false;
+            if (parts.fingerprint === null) parts.status.textContent = "狀態未知";
+          }
+        }));
+      } finally { overviewPollInFlight = false; }
+    }
     const timingDefaults = {
       presale_far_retry_seconds: 1,
       presale_near_retry_seconds: 0.2,
@@ -406,8 +369,215 @@
       concessions_next_retry_seconds: 45,
       cdp_recovery_delay_seconds: 1,
     };
-    const timingStorageKey = "showtimes_takeover_timing_seconds_v2";
+    const timingStorageKey = `showtimes_job_${jobId}_timing_seconds_v1`;
+    const formStorageKey = `showtimes_job_${jobId}_form_v1`;
+    const previousTimingStorageKey = "showtimes_takeover_timing_seconds_v2";
     const legacyTimingStorageKey = "showtimes_takeover_timing_seconds_v1";
+    const savedFormFields = [
+      "page_url_substring", "event_name", "ticket_count", "ticket_type",
+      "seat_selection_mode", "seat_anchor", "skip_concessions", "sale_time",
+    ];
+
+    function apiUrl(path) {
+      return `${apiPrefix}${path}`;
+    }
+
+    function selectedShowtimeFromForm() {
+      const select = document.getElementById("showtime_selector");
+      const option = select.options[select.selectedIndex];
+      return option && option.value ? {
+        option_id: String(option.value),
+        value: String(option.dataset.value || option.textContent || ""),
+        text: String(option.dataset.label || option.textContent || ""),
+      } : null;
+    }
+
+    function saveFormSettings() {
+      if (!persistFormEnabled) return;
+      const values = {};
+      savedFormFields.forEach((key) => {
+        const input = document.getElementById(key);
+        values[key] = input.type === "checkbox" ? input.checked : input.value;
+      });
+      values.showtime = selectedShowtimeFromForm();
+      try {
+        localStorage.setItem(formStorageKey, JSON.stringify(values));
+      } catch (_) {
+      }
+    }
+
+    function loadFormSettings() {
+      let saved = {};
+      try {
+        saved = JSON.parse(localStorage.getItem(formStorageKey) || "{}") || {};
+      } catch (_) {
+      }
+      savedFormFields.forEach((key) => {
+        const input = document.getElementById(key);
+        if (input.type === "checkbox" && typeof saved[key] === "boolean") {
+          input.checked = saved[key];
+        } else if (typeof saved[key] === "string") {
+          const allowed = input.tagName !== "SELECT"
+            || Array.from(input.options).some((option) => option.value === saved[key]);
+          if (allowed) input.value = saved[key];
+        }
+        input.addEventListener("change", saveFormSettings);
+        if (input.type === "text") input.addEventListener("input", saveFormSettings);
+      });
+      const select = document.getElementById("showtime_selector");
+      const selected = saved.showtime;
+      if (selected && typeof selected.option_id === "string" && selected.option_id
+          && typeof selected.value === "string" && selected.value) {
+        const option = document.createElement("option");
+        option.value = selected.option_id;
+        option.dataset.value = selected.value;
+        option.dataset.label = String(selected.text || selected.value);
+        option.textContent = `${option.dataset.label}（已記住，開始前會重新核對）`;
+        select.appendChild(option);
+        select.value = option.value;
+      }
+      select.addEventListener("change", saveFormSettings);
+      window.addEventListener("pagehide", () => {
+        saveFormSettings();
+        saveTimingSettings();
+      });
+    }
+
+    function jobPageUrl(job) {
+      return job.id === "default" ? "/" : `/jobs/${encodeURIComponent(job.id)}/`;
+    }
+
+    function renderJobs(jobs) {
+      const box = document.getElementById("jobs-list");
+      const fingerprint = JSON.stringify([jobs, Array.from(clearingReservations)]);
+      if (fingerprint === jobsFingerprint) return;
+      jobsFingerprint = fingerprint;
+      box.replaceChildren();
+      const labels = { idle: "待命", running: "執行中", success: "已到確認訂單頁", error: "未完成", stopped: "已停止", starting: "啟動中" };
+      jobs.forEach((job) => {
+        const card = document.createElement("div");
+        card.className = `job-item${job.id === jobId ? " current" : ""}`;
+        const details = document.createElement("div");
+        const link = document.createElement("a");
+        link.className = "job-link";
+        link.href = jobPageUrl(job);
+        link.textContent = `${job.name || job.id}${job.id === jobId ? " · 目前" : ""}`;
+        if (job.id === jobId) link.setAttribute("aria-current", "page");
+        const meta = document.createElement("div");
+        meta.className = "job-meta";
+        meta.textContent = `${labels[job.status] || job.status || "待命"} · Chrome ${job.debug_port} · 本機避讓 ${Number(job.reservation_count) || 0} 席`;
+        details.append(link, meta);
+        card.appendChild(details);
+        const actions = document.createElement("div");
+        actions.className = "job-actions";
+        const clear = document.createElement("button");
+        clear.className = "btn-secondary job-clear";
+        clear.type = "button";
+        clear.textContent = "清除避讓";
+        clear.setAttribute("aria-label", `清除任務 ${job.name || job.id} 的舊避讓紀錄`);
+        clear.title = "只清除本機舊紀錄，執行中座位仍會保留；不取消訂票或停止任務。";
+        clear.disabled = clearingReservations.has(job.id);
+        clear.addEventListener("click", () => clearJobReservations(job, clear));
+        actions.appendChild(clear);
+        if (job.id !== "default") {
+          const remove = document.createElement("button");
+          remove.className = "btn-danger job-delete";
+          remove.type = "button";
+          remove.textContent = "移除";
+          remove.setAttribute("aria-label", `移除任務 ${job.name || job.id}`);
+          remove.disabled = Boolean(job.running) || job.status === "starting";
+          remove.addEventListener("click", () => deleteJob(job, remove));
+          actions.appendChild(remove);
+        }
+        card.appendChild(actions);
+        box.appendChild(card);
+      });
+    }
+
+    async function refreshJobs() {
+      try {
+        const res = await fetch("/api/jobs");
+        const result = await res.json();
+        if (!res.ok || !Array.isArray(result.jobs)) throw new Error("讀取任務失敗");
+        latestJobs = result.jobs;
+        renderJobs(result.jobs);
+        document.getElementById("overview-notice").hidden = true;
+        void refreshOverview(result.jobs);
+        const message = document.getElementById("jobs-message");
+        if (result.registry_error) message.textContent = result.registry_error;
+        else if (message.textContent === "暫時無法更新任務清單，未停止任何任務。") message.textContent = "";
+      } catch (_) {
+        document.getElementById("jobs-message").textContent = "暫時無法更新任務清單，未停止任何任務。";
+        const notice = document.getElementById("overview-notice");
+        notice.textContent = "任務清單暫時無法更新；以下是最後已知資訊，不代表任務停止。";
+        notice.hidden = false;
+      }
+    }
+
+    async function createJob() {
+      const button = document.getElementById("btn-create-job");
+      const message = document.getElementById("jobs-message");
+      button.disabled = true;
+      message.textContent = "";
+      saveFormSettings();
+      saveTimingSettings();
+      try {
+        const res = await fetch("/api/jobs", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: document.getElementById("new_job_name").value.trim() }),
+        });
+        const result = await res.json();
+        if (!res.ok || !result.job) throw new Error(result.error || "新增任務失敗");
+        window.location.assign(jobPageUrl(result.job));
+      } catch (error) {
+        message.textContent = error.message || "無法新增任務，請稍後再試。";
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function clearJobReservations(job, button) {
+      if (clearingReservations.has(job.id)) return;
+      clearingReservations.add(job.id);
+      button.disabled = true;
+      const message = document.getElementById("jobs-message");
+      message.textContent = "";
+      try {
+        const res = await fetch(`/api/jobs/${encodeURIComponent(job.id)}/clear-reservations`, { method: "POST" });
+        const result = await res.json();
+        if (!res.ok || result.status !== "cleared") throw new Error(result.error || "清除避讓失敗");
+        message.textContent = result.message || `已清除 ${Number(result.cleared_count) || 0} 席舊紀錄；保留 ${Number(result.retained_count) || 0} 席執行中座位。`;
+      } catch (error) {
+        message.textContent = error.message || "無法清除避讓，任務仍照常執行。";
+      } finally {
+        clearingReservations.delete(job.id);
+        button.disabled = false;
+        await refreshJobs();
+      }
+    }
+
+    async function deleteJob(job, button) {
+      if (!confirm(`移除「${job.name || job.id}」？只會移除本機任務並釋放座位避讓紀錄，不會取消秀泰訂票或關閉 Chrome。`)) return;
+      button.disabled = true;
+      try {
+        const res = await fetch(`/api/jobs/${encodeURIComponent(job.id)}`, { method: "DELETE" });
+        const result = await res.json();
+        if (!res.ok) throw new Error(result.error || "移除任務失敗");
+        try {
+          localStorage.removeItem(`showtimes_job_${job.id}_form_v1`);
+          localStorage.removeItem(`showtimes_job_${job.id}_timing_seconds_v1`);
+        } catch (_) {
+        }
+        if (job.id === jobId) {
+          persistFormEnabled = false;
+          window.location.assign("/");
+        }
+        else await refreshJobs();
+      } catch (error) {
+        document.getElementById("jobs-message").textContent = error.message || "無法移除任務。";
+        button.disabled = false;
+      }
+    }
 
     function timingPayloadFromForm() {
       return Object.fromEntries(Object.entries(timingDefaults).map(([key, fallback]) => {
@@ -417,6 +587,7 @@
     }
 
     function saveTimingSettings() {
+      if (!persistFormEnabled) return;
       try {
         localStorage.setItem(timingStorageKey, JSON.stringify(timingPayloadFromForm()));
       } catch (_) {
@@ -427,9 +598,10 @@
       let saved = {};
       try {
         const current = localStorage.getItem(timingStorageKey);
-        const legacy = localStorage.getItem(legacyTimingStorageKey);
-        saved = JSON.parse(current || legacy || "{}") || {};
-        if (!current) saved.ticket_status_scan_seconds = timingDefaults.ticket_status_scan_seconds;
+        const previous = jobId === "default" ? localStorage.getItem(previousTimingStorageKey) : null;
+        const legacy = jobId === "default" ? localStorage.getItem(legacyTimingStorageKey) : null;
+        saved = JSON.parse(current || previous || legacy || "{}") || {};
+        if (!current && !previous) saved.ticket_status_scan_seconds = timingDefaults.ticket_status_scan_seconds;
       } catch (_) {
       }
       Object.entries(timingDefaults).forEach(([key, fallback]) => {
@@ -456,7 +628,7 @@
         ? String(opt.dataset.value || opt.textContent || "")
         : "";
       return {
-        debug_port: Number(document.getElementById("debug_port").value || 9333),
+        debug_port: jobDebugPort,
         page_url_substring: document.getElementById("page_url_substring").value.trim(),
         event_name: document.getElementById("event_name").value.trim(),
         selected_showtime_option_id: opt ? String(opt.value || "") : "",
@@ -464,7 +636,8 @@
         showtime_keyword: selectedShowtime,
         ticket_count: Number(document.getElementById("ticket_count").value || 2),
         ticket_type: document.getElementById("ticket_type").value,
-        manual_seat_selection: document.getElementById("manual_seat_selection").checked,
+        seat_selection_mode: document.getElementById("seat_selection_mode").value,
+        seat_anchor: document.getElementById("seat_anchor").value.trim(),
         skip_concessions: document.getElementById("skip_concessions").checked,
         sale_time: document.getElementById("sale_time").value.trim(),
         ...timingPayloadFromForm(),
@@ -479,21 +652,38 @@
 
     function renderLogs(lines) {
       const box = document.getElementById("logs");
+      const fingerprint = JSON.stringify(lines);
+      if (fingerprint === logsFingerprint) return;
+      logsFingerprint = fingerprint;
+      const previousScroll = box.scrollTop;
       if (!Array.isArray(lines) || lines.length === 0) {
-        box.innerHTML = '<div class="log-item">Waiting for logs...</div>';
+        box.innerHTML = '<div class="log-item">等待執行紀錄…</div>';
         return;
       }
       box.innerHTML = lines.map((line) => `<div class="log-item">${escapeHtml(line)}</div>`).join("");
-      box.scrollTop = box.scrollHeight;
+      const follow = document.getElementById("log_follow");
+      box.scrollTop = !follow || follow.checked ? box.scrollHeight : previousScroll;
+    }
+
+    function followLatestLogs() {
+      const follow = document.getElementById("log_follow");
+      const box = document.getElementById("logs");
+      if (follow.checked) box.scrollTop = box.scrollHeight;
     }
 
     function setButtons(running) {
+      currentJobRunning = running;
       document.getElementById("btn-launch").disabled = running;
       document.getElementById("btn-start").disabled = running;
       document.getElementById("btn-refresh-showtimes").disabled = running;
       document.getElementById("btn-discord").disabled = false;
       document.getElementById("btn-stop").disabled = !running;
       document.getElementById("btn-reset-timings").disabled = running;
+      document.getElementById("seat_selection_mode").disabled = running;
+      document.getElementById("seat_anchor").disabled = running;
+      [...savedFormFields, "showtime_selector"].forEach((key) => {
+        document.getElementById(key).disabled = running;
+      });
       document.querySelectorAll(".timing-input").forEach((input) => {
         input.disabled = running;
       });
@@ -519,8 +709,11 @@
       document.getElementById("status_text").textContent = statusLabels[status] || status;
       document.getElementById("status_meta").textContent = statusDetails[status]
         || (data.running ? "正在執行搶票流程" : "等待開始");
-      document.getElementById("status_mode").textContent = `mode: ${data.mode || "idle"}`;
+      document.getElementById("status_mode").textContent = data.mode === "takeover" ? "接手模式" : "等待接手";
       const configured = Boolean(data.discord_configured);
+      const toggle = document.getElementById("btn-discord-toggle");
+      toggle.dataset.enabled = String(data.discord_enabled !== false);
+      toggle.textContent = data.discord_enabled !== false ? "Discord 通知：開啟（點此關閉）" : "Discord 通知：關閉（點此開啟）";
       const testStatus = String(data.discord_test_status || "not_tested");
       const notifyStatus = String(data.discord_notification_status || "not_sent");
       document.getElementById("discord_status").textContent = configured
@@ -531,11 +724,24 @@
     }
 
     async function pollStatus() {
+      if (pollInFlight) return;
+      pollInFlight = true;
       try {
-        const res = await fetch("/api/status");
+        const res = await fetch(apiUrl("/api/status"));
         const data = await res.json();
+        if (!res.ok) throw new Error("status unavailable");
         renderStatus(data);
+        const notice = document.getElementById("connection_notice");
+        if (notice) notice.hidden = true;
       } catch (_) {
+        const notice = document.getElementById("connection_notice");
+        if (notice) {
+          notice.textContent = "暫時無法連線控制台，顯示的是最後狀態；不代表任務已停止。";
+          notice.hidden = false;
+        }
+      } finally {
+        await refreshJobs();
+        pollInFlight = false;
       }
     }
 
@@ -546,22 +752,22 @@
     }
 
     async function launchBrowser() {
-      const port = Number(document.getElementById("debug_port").value || 9333);
-      const res = await fetch("/api/launch-handoff-browser", {
+      const port = jobDebugPort;
+      const res = await fetch(apiUrl("/api/launch-handoff-browser"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ debug_port: port }),
       });
       const result = await res.json();
       if (!res.ok) {
-        alert(result.error || "Launch browser failed");
+        alert(result.error || "無法開啟秀泰 Chrome");
         return;
       }
-      alert(result.message || "Browser launched");
+      alert(result.message || "Chrome 已開啟，請登入並切到目標場次頁。");
     }
 
     async function loadShowtimes(forStart = false) {
-      const port = Number(document.getElementById("debug_port").value || 9333);
+      const port = jobDebugPort;
       const page = document.getElementById("page_url_substring").value.trim();
       const btn = document.getElementById("btn-refresh-showtimes");
       const select = document.getElementById("showtime_selector");
@@ -574,7 +780,7 @@
         : "";
       btn.disabled = true;
       try {
-        const res = await fetch("/api/takeover/showtimes", {
+        const res = await fetch(apiUrl("/api/takeover/showtimes"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ debug_port: port, page_url_substring: page }),
@@ -582,18 +788,18 @@
         const result = await res.json();
         select.innerHTML = "";
         if (!res.ok) {
-          alert(result.error || "Failed to load showtimes");
-          select.innerHTML = '<option value="">No showtimes</option>';
+          alert(result.error || "讀取場次失敗");
+          select.innerHTML = '<option value="">無法讀取場次，請確認 Chrome</option>';
           return false;
         }
         const list = Array.isArray(result.showtimes) ? result.showtimes : [];
         if (!list.length) {
-          select.innerHTML = '<option value="">No showtimes found</option>';
+          select.innerHTML = '<option value="">尚未找到場次，請確認所在頁面</option>';
           return false;
         }
         const placeholder = document.createElement("option");
         placeholder.value = "";
-        placeholder.textContent = "Select showtime";
+        placeholder.textContent = "請選擇要搶的場次";
         placeholder.dataset.value = "";
         select.appendChild(placeholder);
         list.forEach((item, idx) => {
@@ -601,6 +807,7 @@
           option.value = String(item.option_id || idx);
           option.dataset.value = String(item.value || item.text || "");
           option.textContent = String(item.text || item.value || `showtime-${idx + 1}`);
+          option.dataset.label = option.textContent;
           select.appendChild(option);
         });
         const freshOptions = Array.from(select.options).slice(1);
@@ -610,7 +817,7 @@
         );
         if (preserved) {
           select.value = preserved.value;
-        } else if (list.length === 1 || !forStart) {
+        } else if (!forStart || (!previousShowtime && list.length === 1)) {
           select.selectedIndex = 1;
         } else {
           select.selectedIndex = 0;
@@ -619,28 +826,50 @@
           alert("目前頁面的場次已變更，請先重新選擇要搶的時間。");
           return false;
         }
+        saveFormSettings();
         return true;
       } catch (error) {
-        alert(`Failed to load showtimes: ${error}`);
+        alert(`讀取場次失敗：${error}`);
         return false;
       } finally {
-        btn.disabled = false;
+        btn.disabled = currentJobRunning;
       }
     }
 
     async function startBot() {
+      if (!validateSeatSelection()) return;
       if (!await loadShowtimes(true)) return;
-      const res = await fetch("/api/start", {
+      saveFormSettings();
+      saveTimingSettings();
+      const res = await fetch(apiUrl("/api/start"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payloadFromForm()),
       });
       const result = await res.json();
       if (!res.ok) {
-        alert(result.error || "Start failed");
+        alert(result.error || "無法開始接手");
         return;
       }
       startPolling();
+    }
+
+    function updateSeatModeFields() {
+      const anchorMode = document.getElementById("seat_selection_mode").value === "center_anchor";
+      document.getElementById("seat_anchor_field").hidden = !anchorMode;
+    }
+
+    function validateSeatSelection() {
+      const mode = document.getElementById("seat_selection_mode").value;
+      if (mode !== "center_anchor") return true;
+      const anchor = document.getElementById("seat_anchor").value.trim();
+      const valid = /^(?:\d+\s*排\s*\d+\s*號?|\d+\s*[-－–—]\s*\d+)$/.test(anchor);
+      if (!valid) {
+        alert("指定中央座位請填完整排數與座號，例如 4排8號 或 4-8。");
+        document.getElementById("seat_anchor").focus();
+        return false;
+      }
+      return true;
     }
 
     async function configureDiscord() {
@@ -649,7 +878,7 @@
       const webhookUrl = input.value.trim();
       button.disabled = true;
       try {
-        const res = await fetch("/api/notifications/discord", {
+        const res = await fetch(apiUrl("/api/notifications/discord"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ webhook_url: webhookUrl }),
@@ -668,17 +897,39 @@
       }
     }
 
+    async function toggleDiscord() {
+      const button = document.getElementById("btn-discord-toggle");
+      button.disabled = true;
+      try {
+        const res = await fetch(apiUrl("/api/notifications/discord/enabled"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: button.dataset.enabled !== "true" }),
+        });
+        const result = await res.json();
+        if (!res.ok) alert(result.error || "通知設定失敗");
+        await pollStatus();
+      } catch (_) {
+        alert("無法連線，請稍後再試。");
+      } finally {
+        button.disabled = false;
+      }
+    }
+
     async function stopBot() {
-      const res = await fetch("/api/stop", { method: "POST" });
+      const res = await fetch(apiUrl("/api/stop"), { method: "POST" });
       const result = await res.json();
       if (!res.ok) {
-        alert(result.error || "Stop failed");
+        alert(result.error || "無法停止，請確認控制台連線");
         return;
       }
     }
 
     function init() {
+      loadFormSettings();
       loadTimingSettings();
+      updateSeatModeFields();
+      loadConsoleMode();
       startPolling();
     }
 

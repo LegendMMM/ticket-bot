@@ -4,7 +4,15 @@ from pathlib import Path
 
 import yaml
 
-from ticket_bot.config import AppConfig, EventConfig, SessionConfig, ShowtimesConfig, TakeoverConfig
+from ticket_bot.config import (
+    AppConfig,
+    EventConfig,
+    SessionConfig,
+    ShowtimesConfig,
+    TakeoverConfig,
+    normalize_showtimes_seat_anchor,
+    normalize_showtimes_seat_selection_mode,
+)
 
 
 SHOWTIMES_TIMING_DEFAULTS = {
@@ -80,10 +88,24 @@ def build_runtime_objects(raw: dict) -> tuple[AppConfig, EventConfig, SessionCon
         key: as_seconds(showtimes_raw.get(key), default)
         for key, default in SHOWTIMES_TIMING_DEFAULTS.items()
     }
+    legacy_manual_seat_selection = as_bool(
+        showtimes_raw.get("manual_seat_selection"),
+        True,
+    )
+    seat_selection_mode = normalize_showtimes_seat_selection_mode(
+        showtimes_raw.get("seat_selection_mode"),
+        legacy_manual=legacy_manual_seat_selection,
+    )
+    seat_anchor = normalize_showtimes_seat_anchor(
+        showtimes_raw.get("seat_anchor"),
+        required=seat_selection_mode == "center_anchor",
+    )
     showtimes = ShowtimesConfig(
         showtime_keyword=showtime_keyword,
         ticket_type=str(showtimes_raw.get("ticket_type") or "full").strip() or "full",
-        manual_seat_selection=as_bool(showtimes_raw.get("manual_seat_selection"), True),
+        manual_seat_selection=seat_selection_mode == "manual",
+        seat_selection_mode=seat_selection_mode,
+        seat_anchor=seat_anchor,
         skip_concessions=as_bool(showtimes_raw.get("skip_concessions"), True),
         **timing_values,
         takeover=takeover,
@@ -130,6 +152,8 @@ def apply_overrides(
     showtime_keyword: str | None = None,
     ticket_count: int | None = None,
     ticket_type: str | None = None,
+    seat_selection_mode: str | None = None,
+    seat_anchor: str | None = None,
     manual_seat_selection: bool | None = None,
     skip_concessions: bool | None = None,
     sale_time: str | None = None,
@@ -154,8 +178,24 @@ def apply_overrides(
     if ticket_type is not None and str(ticket_type).strip():
         cfg.showtimes.ticket_type = str(ticket_type).strip()
 
-    if manual_seat_selection is not None:
+    if seat_selection_mode is not None:
+        mode = normalize_showtimes_seat_selection_mode(seat_selection_mode)
+        cfg.showtimes.seat_selection_mode = mode
+        cfg.showtimes.manual_seat_selection = mode == "manual"
+    elif manual_seat_selection is not None:
         cfg.showtimes.manual_seat_selection = bool(manual_seat_selection)
+        cfg.showtimes.seat_selection_mode = (
+            "manual" if cfg.showtimes.manual_seat_selection else "center_auto"
+        )
+
+    if seat_anchor is not None:
+        cfg.showtimes.seat_anchor = normalize_showtimes_seat_anchor(seat_anchor)
+
+    if cfg.showtimes.seat_selection_mode == "center_anchor":
+        cfg.showtimes.seat_anchor = normalize_showtimes_seat_anchor(
+            cfg.showtimes.seat_anchor,
+            required=True,
+        )
 
     if skip_concessions is not None:
         cfg.showtimes.skip_concessions = bool(skip_concessions)

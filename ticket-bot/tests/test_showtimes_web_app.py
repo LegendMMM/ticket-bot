@@ -58,7 +58,11 @@ def _avoid_live_showtime_reads(monkeypatch):
 
 def test_status_loads_dedicated_env_without_exposing_webhook(tmp_path):
     secret = "https://discord.com/api/webhooks/private-token"
-    (tmp_path / ".env").write_text(f"DISCORD_WEBHOOK_URL={secret}\n", encoding="utf-8")
+    mention_id = "123456789012345678"
+    (tmp_path / ".env").write_text(
+        f"DISCORD_WEBHOOK_URL={secret}\nDISCORD_MENTION_USER_ID={mention_id}\n",
+        encoding="utf-8",
+    )
     app = _make_app(tmp_path)
 
     payload = app.test_client().get("/api/status").get_json()
@@ -66,6 +70,7 @@ def test_status_loads_dedicated_env_without_exposing_webhook(tmp_path):
     assert payload["discord_configured"] is True
     assert payload["discord_test_status"] == "not_tested"
     assert secret not in str(payload)
+    assert mention_id not in str(payload)
     assert "discord_webhook_url" not in payload
 
 
@@ -112,7 +117,7 @@ def test_index_describes_confirm_order_as_the_completion_boundary(tmp_path):
     body = response.get_data(as_text=True)
 
     assert response.status_code == 200
-    assert "抵達確認訂單頁就立即停止並通知" in body
+    assert "抵達確認訂單頁就停止點擊，網址穩定 3 秒後通知完成" in body
     assert "送出訂單與付款全部由你手動完成" in body
     assert "已抵達確認訂單頁" in body
     assert "流程通知" in body
@@ -129,6 +134,35 @@ def test_index_has_persistent_timing_control_panel(tmp_path):
     for field_name in web_app.SHOWTIMES_TIMING_DEFAULTS:
         assert f'id="{field_name}"' in body
         assert f"{field_name}:" in body
+
+
+def test_index_exposes_four_seat_modes_and_anchor_validation(tmp_path):
+    app = _make_app(tmp_path)
+
+    body = app.test_client().get("/").get_data(as_text=True)
+
+    for mode in ("manual", "center_auto", "center_anchor", "top_right"):
+        assert f'value="{mode}"' in body
+    assert 'id="seat_anchor"' in body
+    assert "4排8號" in body
+    assert "validateSeatSelection" in body
+
+
+def test_discord_toggle_persists_and_suppresses_failure_and_test(monkeypatch, tmp_path):
+    async def forbidden_send(**_kwargs):
+        raise AssertionError("Notifications disabled")
+
+    monkeypatch.setattr(web_app, "send_discord", forbidden_send)
+    app = _make_app(tmp_path)
+    client = app.test_client()
+    assert client.post("/api/notifications/discord/enabled", json={"enabled": False}).status_code == 200
+    assert client.get("/api/status").get_json()["discord_enabled"] is False
+    assert web_app.create_app(str(tmp_path / "config.yaml")).bot_state["discord_enabled"] is False
+    assert client.post("/api/start", json=[]).status_code == 400
+    assert app.bot_state["discord_notification_status"] == "disabled"
+    assert client.post("/api/notifications/discord", json={}).status_code == 400
+    assert client.post("/api/notifications/discord/enabled", json={"enabled": True}).status_code == 200
+    assert client.get("/api/status").get_json()["discord_enabled"] is True
 
 
 def test_configure_discord_tests_persists_and_redacts(monkeypatch, tmp_path):
@@ -738,6 +772,112 @@ def test_start_applies_timing_controls_to_the_flow(monkeypatch, tmp_path):
     assert any("ticket-scan=" in item for item in app.bot_state["logs"])
 
 
+def test_start_applies_new_seat_mode_and_normalized_anchor(monkeypatch, tmp_path):
+    captured = {}
+
+    class FakeFlow:
+        def __init__(self, cfg, _event, **_kwargs):
+            captured["mode"] = cfg.showtimes.seat_selection_mode
+            captured["anchor"] = cfg.showtimes.seat_anchor
+            captured["manual"] = cfg.showtimes.manual_seat_selection
+
+        def set_status_callback(self, _callback):
+            pass
+
+        async def run(self):
+            return True
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(web_app, "ShowtimesTakeoverFlow", FakeFlow)
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    app = _make_app(tmp_path)
+
+    response = app.test_client().post(
+        "/api/start",
+        json={"seat_selection_mode": "center_anchor", "seat_anchor": "4-8"},
+    )
+
+    assert response.status_code == 200
+    _wait_for_worker(app)
+    assert captured == {
+        "mode": "center_anchor",
+        "anchor": "4排8號",
+        "manual": False,
+    }
+    assert any("Seat selection mode: center_anchor" in item for item in app.bot_state["logs"])
+    assert any("Seat anchor: 4排8號" in item for item in app.bot_state["logs"])
+
+
+def test_start_rejects_invalid_anchor_before_worker_starts(monkeypatch, tmp_path):
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    app = _make_app(tmp_path)
+
+    response = app.test_client().post(
+        "/api/start",
+        json={"seat_selection_mode": "center_anchor", "seat_anchor": "8"},
+    )
+
+    assert response.status_code == 400
+    assert "seat_anchor" in response.get_json()["error"]
+    assert app.bot_state["running"] is False
+
+
+def test_anchor_fallback_sends_warning_without_suppressing_success(monkeypatch, tmp_path):
+    notifications = []
+
+    class FakeFlow:
+        def __init__(self, *_args, **_kwargs):
+            self.warning_callback = None
+
+        def set_status_callback(self, _callback):
+            pass
+
+        def set_warning_callback(self, callback):
+            self.warning_callback = callback
+
+        def set_availability_callback(self, callback):
+            self.availability_callback = callback
+
+        async def run(self):
+            assert self.warning_callback is not None
+            self.warning_callback("指定座位 9排9號 不存在於目前影廳；已改用自動中央選位。")
+            self.availability_callback("本次座位圖有 5 個可選座位。")
+            await asyncio.sleep(0)
+            return True
+
+        async def close(self):
+            pass
+
+    async def fake_send_discord(**kwargs):
+        notifications.append(kwargs)
+        return True
+
+    monkeypatch.setattr(web_app, "ShowtimesTakeoverFlow", FakeFlow)
+    monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    app = _make_app(tmp_path)
+    app.bot_state["discord_webhook_url"] = "https://discord.com/api/webhooks/warning"
+    app.bot_state["discord_mention_user_id"] = "123456789012345678"
+
+    response = app.test_client().post("/api/start", json={})
+
+    assert response.status_code == 200
+    _wait_for_worker(app)
+    statuses = [item["status"] for item in notifications]
+    assert any(status.startswith("搶票警告：") for status in statuses)
+    assert not any(status.startswith("發現空位") for status in statuses)
+    results = [item for item in notifications if item["status"] == "搶票成功"]
+    assert len(results) == 1
+    assert "5 個可選座位" in results[0]["details"]
+    assert "搶票成功" in statuses
+    assert all(
+        item["mention_user_id"] == "123456789012345678"
+        for item in notifications
+    )
+
+
 def test_start_replaces_stale_client_target_when_page_has_one_showtime(monkeypatch, tmp_path):
     captured = {}
 
@@ -812,3 +952,23 @@ def test_start_rejects_stale_client_target_when_page_has_multiple_showtimes(monk
     assert app.bot_state["running"] is False
     assert [item["status"] for item in notifications] == ["搶票失敗"]
     assert app.bot_state["discord_notification_status"] == "sent"
+
+
+def test_reset_clears_finished_run_and_refuses_while_running(tmp_path):
+    app = _make_app(tmp_path)
+    client = app.test_client()
+    app.bot_state.update(status="success", mode="takeover", booking_details="x",
+                         discord_notification_status="sent", discord_notification_sent=True)
+    app.bot_state["logs"].append("done")
+
+    app.bot_state["running"] = True
+    assert client.post("/api/reset").status_code == 409
+    assert app.bot_state["status"] == "success"
+
+    app.bot_state["running"] = False
+    response = client.post("/api/reset", json={"return_to_showtimes": True})
+    assert response.status_code == 200
+    assert response.get_json()["status"] == "reset"
+    status = client.get("/api/status").get_json()
+    assert (status["status"], status["mode"], status["logs"]) == ("idle", "idle", [])
+    assert status["discord_notification_sent"] is False

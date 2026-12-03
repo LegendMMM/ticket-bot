@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from ticket_bot.config import AppConfig, EventConfig, SessionConfig
@@ -82,6 +84,8 @@ def test_every_generic_action_script_guards_the_confirm_order_route(script: str)
 @pytest.mark.asyncio
 async def test_confirm_order_is_terminal_before_every_action_handler(monkeypatch):
     bot = _make_bot()
+    clock = [0.0]
+    url_reads: list[float] = []
 
     async def fake_wait_page_ready(timeout: float = 1.5):  # noqa: ARG001
         return None
@@ -92,9 +96,19 @@ async def test_confirm_order_is_terminal_before_every_action_handler(monkeypatch
     async def fail_if_called(*_args, **_kwargs):
         raise AssertionError("confirmOrder must be terminal before all browser actions")
 
+    async def read_url_only(expression):
+        assert expression == 'String(location.href || "")'
+        url_reads.append(clock[0])
+        return CONFIRM_ORDER_URL
+
+    async def fake_sleep(seconds):
+        assert 0 < seconds <= 0.2
+        clock[0] += seconds
+
     monkeypatch.setattr(bot, "_wait_page_ready", fake_wait_page_ready)
     monkeypatch.setattr(bot, "_read_state", fake_read_state)
-    monkeypatch.setattr(bot.cdp, "evaluate", fail_if_called)
+    monkeypatch.setattr(bot.cdp, "evaluate", read_url_only)
+    monkeypatch.setattr(bot.cdp, "_send", fail_if_called)
     monkeypatch.setattr(bot, "_resume_saved_event_page", fail_if_called)
     monkeypatch.setattr(bot, "_handle_no_seat_if_present", fail_if_called)
     monkeypatch.setattr(bot, "_click_popup_confirm", fail_if_called)
@@ -103,6 +117,12 @@ async def test_confirm_order_is_terminal_before_every_action_handler(monkeypatch
     monkeypatch.setattr(bot, "_reload_stale_event_page", fail_if_called)
     monkeypatch.setattr(bot, "_reload_stale_seat_page", fail_if_called)
     monkeypatch.setattr(bot, "_navigate_to_saved_event_page", fail_if_called)
+    monkeypatch.setattr(flow_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(
+        flow_module.asyncio, "get_running_loop", lambda: SimpleNamespace(time=lambda: clock[0])
+    )
 
     assert await bot._run_state_machine() is True
+    assert clock[0] == pytest.approx(3.0)
+    assert len(url_reads) >= 15
     assert bot.last_success_info == "Reached ShowTimes confirm order page"

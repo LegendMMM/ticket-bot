@@ -56,6 +56,9 @@ async def test_login_gate_waits_without_scanning_ticket_rows(monkeypatch):
     async def fake_ticket_quantity():
         return False
 
+    async def fake_stable_confirmation():
+        return True
+
     async def fake_sleep(seconds: float):
         sleeps.append(seconds)
 
@@ -63,6 +66,7 @@ async def test_login_gate_waits_without_scanning_ticket_rows(monkeypatch):
     monkeypatch.setattr(flow, "_read_state", fake_state)
     monkeypatch.setattr(flow.cdp, "evaluate", fake_evaluate)
     monkeypatch.setattr(flow, "_set_ticket_quantity", fake_ticket_quantity)
+    monkeypatch.setattr(flow, "_wait_for_stable_confirm_order", fake_stable_confirmation)
     monkeypatch.setattr(flow, "_report", reports.append)
     monkeypatch.setattr("ticket_bot.showtimes_takeover.flow.asyncio.sleep", fake_sleep)
 

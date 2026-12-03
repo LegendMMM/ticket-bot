@@ -221,94 +221,10 @@ CLICK_SHOWTIME_JS_TEMPLATE = """
 """
 
 
-READ_TICKET_ROWS_JS = """
-(() => {
-  const isVisible = (node) => {
-    if (!node) return false;
-    const rect = node.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return false;
-    const style = window.getComputedStyle(node);
-    if (!style) return false;
-    return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity || "1") >= 0.05;
-  };
-
-  const textOf = (node) => String((node && (node.innerText || node.textContent || node.value)) || "")
-    .replace(/\\s+/g, " ")
-    .trim();
-  const hasIcon = (node, name) => {
-    const selector = name === "plus"
-      ? "svg.lucide-plus,svg[data-lucide='plus'],[class~='lucide-plus']"
-      : "svg.lucide-minus,svg[data-lucide='minus'],[class~='lucide-minus']";
-    return Boolean(node && node.querySelector(selector));
-  };
-  const isPlus = (node, text) => /^\\+$/.test(text)
-    || /\\badd\\b|\\u52a0|\\u589e/.test(text)
-    || hasIcon(node, "plus");
-  const isMinus = (node, text) => /^-$/.test(text)
-    || /minus|remove|\\u6e1b/.test(text)
-    || hasIcon(node, "minus");
-
-  const rows = [];
-  const seen = new Set();
-  const buttons = Array.from(document.querySelectorAll("button")).filter(isVisible);
-  for (const plusBtn of buttons) {
-    const plusText = textOf(plusBtn).toLowerCase();
-    if (!isPlus(plusBtn, plusText)) continue;
-
-    const container = plusBtn.closest("[data-slot='card'],article,li,tr,.card,.ticket,.ticket-item")
-      || plusBtn.parentElement?.parentElement
-      || plusBtn.parentElement;
-    if (!container || !isVisible(container)) continue;
-
-    const controls = plusBtn.parentElement || container;
-    const rowButtons = Array.from(controls.querySelectorAll("button")).filter(isVisible);
-    const minusBtn = rowButtons.find(
-      (btn) => isMinus(btn, textOf(btn).toLowerCase())
-    ) || null;
-    const qtyNode = Array.from(controls.querySelectorAll("div,span,p,strong,b")).find(
-      (node) => /^\\d+$/.test(textOf(node))
-    ) || null;
-
-    const plusRect = plusBtn.getBoundingClientRect();
-    const key = `${Math.round(plusRect.top)}:${Math.round(plusRect.left)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-
-    const minusRect = minusBtn ? minusBtn.getBoundingClientRect() : null;
-    const qty = qtyNode ? Number(textOf(qtyNode)) : -1;
-    rows.push({
-      rowId: String(rows.length),
-      label: textOf(container),
-      quantity: Number.isFinite(qty) ? qty : -1,
-      plus: {
-        x: plusRect.left + plusRect.width / 2,
-        y: plusRect.top + plusRect.height / 2,
-      },
-      minus: minusRect ? {
-        x: minusRect.left + minusRect.width / 2,
-        y: minusRect.top + minusRect.height / 2,
-      } : null,
-      top: plusRect.top,
-      left: plusRect.left,
-    });
-  }
-
-  rows.sort((a, b) => (a.top - b.top) || (a.left - b.left));
-  return rows;
-})()
-"""
-
-
-SET_TICKET_QUANTITY_JS_TEMPLATE = """
-(async () => {
-  if (!/\\/ticketing\\/cart\\/selectTicketTypes\\//i.test(String(location.pathname || ""))) {
-    return { changed: false, reason: "route-changed", quantity: -1 };
-  }
-  const rowId = __ROW_ID__;
-  const target = __TARGET_COUNT__;
-  const textOf = (node) => String((node && (node.innerText || node.textContent || node.value)) || "")
-    .replace(/\\s+/g, " ")
-    .trim();
+# Shared row scanner: READ and SET must enumerate rows identically so a rowId
+# from READ points at the same product in SET.  Plus detection is strict so
+# words such as "加購" never count as a quantity button.
+TICKET_ROW_SCAN_JS = """
   const isVisible = (node) => {
     if (!node) return false;
     const rect = node.getBoundingClientRect();
@@ -319,46 +235,133 @@ SET_TICKET_QUANTITY_JS_TEMPLATE = """
       && style.visibility !== "hidden"
       && Number(style.opacity || "1") >= 0.05;
   };
+  const textOf = (node) => String((node && (node.innerText || node.textContent || node.value)) || "")
+    .replace(/\\s+/g, " ")
+    .trim();
   const hasIcon = (node, name) => {
     const selector = name === "plus"
       ? "svg.lucide-plus,svg[data-lucide='plus'],[class~='lucide-plus']"
       : "svg.lucide-minus,svg[data-lucide='minus'],[class~='lucide-minus']";
-    return Boolean(node && node.querySelector(selector));
+    return Boolean(node && node.querySelector && node.querySelector(selector));
   };
+  const ariaOf = (node) => String((node && node.getAttribute && node.getAttribute("aria-label")) || "")
+    .trim().toLowerCase();
   const isPlus = (node) => {
     const text = textOf(node).toLowerCase();
-    return /^\\+$/.test(text) || /\\badd\\b|\\u52a0|\\u589e/.test(text) || hasIcon(node, "plus");
+    const aria = ariaOf(node);
+    return /^\\+$/.test(text)
+      || /^(?:add|plus|increase|\\u589e\\u52a0|\\u52a0\\u4e00)$/.test(text)
+      || /^(?:add|plus|increase|\\u589e\\u52a0|\\u52a0\\u4e00)$/.test(aria)
+      || hasIcon(node, "plus");
   };
   const isMinus = (node) => {
     const text = textOf(node).toLowerCase();
-    return /^-$/.test(text) || /minus|remove|\\u6e1b/.test(text) || hasIcon(node, "minus");
+    const aria = ariaOf(node);
+    return /^[-\\u2212]$/.test(text)
+      || /^(?:minus|remove|decrease|\\u6e1b\\u5c11|\\u6e1b\\u4e00)$/.test(text)
+      || /^(?:minus|remove|decrease|\\u6e1b\\u5c11|\\u6e1b\\u4e00)$/.test(aria)
+      || hasIcon(node, "minus");
   };
-  const findRow = () => {
+  const scanRows = () => {
+    const found = [];
+    const seen = new Set();
     const plusButtons = Array.from(document.querySelectorAll("button"))
       .filter((node) => isVisible(node) && isPlus(node));
-    const plus = plusButtons[rowId] || null;
-    if (!plus) return null;
-    const container = plus.closest("[data-slot='card'],article,li,tr,.card,.ticket,.ticket-item")
-      || plus.parentElement?.parentElement
-      || plus.parentElement;
-    const controls = plus.parentElement || container;
-    if (!container || !controls) return null;
-    const buttons = Array.from(controls.querySelectorAll("button")).filter(isVisible);
-    const minus = buttons.find(isMinus) || null;
-    const quantityNode = Array.from(controls.querySelectorAll("div,span,p,strong,b")).find(
-      (node) => /^\\d+$/.test(textOf(node))
-    ) || null;
+    for (const plus of plusButtons) {
+      const rect = plus.getBoundingClientRect();
+      const key = `${Math.round(rect.top)}:${Math.round(rect.left)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const container = plus.closest("[data-slot='card'],article,li,tr,.card,.ticket,.ticket-item")
+        || (plus.parentElement && plus.parentElement.parentElement)
+        || plus.parentElement;
+      if (!container || !isVisible(container)) continue;
+      const controls = plus.parentElement || container;
+      const buttons = Array.from(controls.querySelectorAll("button")).filter(isVisible);
+      const minus = buttons.find(isMinus) || null;
+      const qtyNode = Array.from(controls.querySelectorAll("div,span,p,strong,b,input")).find(
+        (node) => /^\\d+$/.test(textOf(node))
+      ) || null;
+      const qty = qtyNode ? Number(textOf(qtyNode)) : -1;
+      const label = textOf(container);
+      // Strip only the trailing quantity controls ("- 0 +" / "0"); a plain
+      // replace() would also eat digits inside the price ("$750" -> "$75").
+      const controlsText = controls === container ? "" : textOf(controls);
+      const identity = (controlsText && label.endsWith(controlsText)
+        ? label.slice(0, label.length - controlsText.length)
+        : label.replace(/\\s+[-+\\u2212]?\\s*\\d+\\s*[-+\\u2212]?$/, "")
+      ).trim().replace(/^[\\u2715\\u00d7xX]\\s*\\d+\\s+/, "") || label;
+      found.push({
+        rowId: found.length,
+        plus,
+        minus,
+        label,
+        identity,
+        quantity: Number.isFinite(qty) ? qty : -1,
+        rect,
+      });
+    }
+    return found;
+  };
+"""
+
+
+READ_TICKET_ROWS_JS = """
+(() => {
+  if (!/\\/ticketing\\/cart\\/selectTicketTypes\\//i.test(String(location.pathname || ""))) return [];
+__ROW_SCAN__
+  const rows = scanRows().map((row) => {
+    const minusRect = row.minus ? row.minus.getBoundingClientRect() : null;
     return {
-      plus,
-      minus,
-      quantity: quantityNode ? Number(textOf(quantityNode)) : -1,
+      rowId: String(row.rowId),
+      label: row.label,
+      identity: row.identity,
+      quantity: row.quantity,
+      plus: {
+        x: row.rect.left + row.rect.width / 2,
+        y: row.rect.top + row.rect.height / 2,
+      },
+      minus: minusRect ? {
+        x: minusRect.left + minusRect.width / 2,
+        y: minusRect.top + minusRect.height / 2,
+      } : null,
+      top: row.rect.top,
+      left: row.rect.left,
     };
+  });
+  rows.sort((a, b) => (a.top - b.top) || (a.left - b.left));
+  return rows;
+})()
+""".replace("__ROW_SCAN__", TICKET_ROW_SCAN_JS)
+
+
+SET_TICKET_QUANTITY_JS_TEMPLATE = """
+(async () => {
+  if (!/\\/ticketing\\/cart\\/selectTicketTypes\\//i.test(String(location.pathname || ""))) {
+    return { changed: false, reason: "route-changed", quantity: -1 };
+  }
+  const rowId = __ROW_ID__;
+  const target = __TARGET_COUNT__;
+  const expectedIdentity = __EXPECTED_IDENTITY__;
+__ROW_SCAN__
+  // Resolve by identity first: if the page re-rendered or reordered, the
+  // index may now point at another product and must never be clicked.
+  const findRow = () => {
+    const rows = scanRows();
+    if (!expectedIdentity) return rows[rowId] || null;
+    const byIndex = rows[rowId];
+    if (byIndex && byIndex.identity === expectedIdentity) return byIndex;
+    const matches = rows.filter((row) => row.identity === expectedIdentity);
+    return matches.length === 1 ? matches[0] : null;
   };
 
   let changed = false;
   let row = findRow();
-  let quantity = row ? row.quantity : -1;
-  if (row && quantity >= 0 && quantity !== target) {
+  if (!row) {
+    return { changed: false, reason: "row-mismatch", quantity: -1, target };
+  }
+  let quantity = row.quantity;
+  if (quantity >= 0 && quantity !== target) {
     const control = quantity < target ? row.plus : row.minus;
     if (control && !control.disabled && control.getAttribute("aria-disabled") !== "true") {
       const before = quantity;
@@ -390,7 +393,6 @@ SET_TICKET_QUANTITY_JS_TEMPLATE = """
           resolve(currentRow ? currentRow.quantity : -1);
         }, 250);
       });
-      row = findRow();
       changed = quantity !== before && quantity >= 0;
     }
   }
@@ -401,7 +403,7 @@ SET_TICKET_QUANTITY_JS_TEMPLATE = """
     target,
   };
 })()
-"""
+""".replace("__ROW_SCAN__", TICKET_ROW_SCAN_JS)
 
 
 READ_AUTH_GATE_JS = """
@@ -952,10 +954,17 @@ SKIP_CONCESSIONS_JS = r"""
   for (const button of plus) {
     const controls = button.parentElement;
     const qty = [...(controls?.querySelectorAll("div,span,p,strong,b") || [])].find(n => /^\d+$/.test(text(n)));
-    if (!qty || Number(text(qty)) !== 0)
-      return {clicked: false, reason: "concessions-not-empty"};
+    if (!qty) return {clicked: false, reason: "concessions-loading"};
+    if (Number(text(qty)) !== 0) return {clicked: false, reason: "concessions-not-empty"};
   }
   let verifiedControls = plus.length;
+  // Cart summary such as "已選 0 項餐點" is direct evidence of zero extras.
+  for (const node of buttons) {
+    const m = text(node).match(/^已選\s*(\d+)\s*(?:項|份|個)/);
+    if (!m) continue;
+    if (Number(m[1]) !== 0) return {clicked: false, reason: "concessions-not-empty"};
+    verifiedControls++;
+  }
   for (const input of document.querySelectorAll("input[type='number'],input[type='checkbox'],input[type='radio'],select")) {
     if (!visible(input)) continue;
     const numeric = input.type === "number" || input.tagName === "SELECT";
@@ -966,7 +975,8 @@ SKIP_CONCESSIONS_JS = r"""
   const labels = new Set(["下一步", "略過", "跳過", "不加購", "略過加購", "不加購，下一步", "確認訂單", "Next"]);
   const candidates = buttons.filter(n => !n.disabled && n.getAttribute("aria-disabled") !== "true"
     && labels.has(text(n)) && !n.closest("[data-slot='card'],article,li,tr,.card,.ticket,.ticket-item"));
-  if (candidates.length !== 1) return {clicked: false, reason: "ambiguous-skip"};
+  if (!candidates.length) return {clicked: false, reason: "skip-not-ready"};
+  if (candidates.length > 1) return {clicked: false, reason: "ambiguous-skip"};
   if (!verifiedControls && !new Set(["不加購", "略過加購", "不加購，下一步"]).has(text(candidates[0])))
     return {clicked: false, reason: "concessions-unverified"};
   candidates[0].click();
@@ -1121,6 +1131,18 @@ def _navigate_to_event_js(target_url: str) -> str:
 def _contains_any(text: str, keywords: list[str]) -> bool:
     lowered = text.lower()
     return any(word.lower() in lowered for word in keywords)
+
+
+_STANDARD_TICKET_TYPES = frozenset({"full", "student", "child", "senior", "love"})
+# Bundles / combos that must never stand in for a plain movie ticket.
+_PACKAGE_TICKET_RE = re.compile(
+    r"套票|套餐|組合|爆米花|飲料|可樂|鑰匙圈|周邊|週邊|贈品|combo|bundle|package|popcorn|snack|beverage|drink",
+    re.I,
+)
+_TICKET_ROW_MISSING_GRACE_SECONDS = 2.0
+_BUNDLE_FALLBACK_SETTLE_SECONDS = 0.25
+_CONCESSIONS_SETTLE_SECONDS = 5.0
+_SELECTED_BADGE_RE = re.compile(r"^[\u2715\u00d7xX]\s*\d+\s+")
 
 
 def _ticket_keywords(ticket_type: str) -> list[str]:
@@ -1568,10 +1590,11 @@ def _click_seat_next_js(target_count: int, expected_keys: list[str] | None = Non
     ).replace("__EXPECTED_KEYS__", json.dumps(expected_keys, ensure_ascii=True))
 
 
-def _set_ticket_quantity_js(row_id: int, target_count: int) -> str:
-    return SET_TICKET_QUANTITY_JS_TEMPLATE.replace("__ROW_ID__", str(int(row_id))).replace(
-        "__TARGET_COUNT__",
-        str(int(target_count)),
+def _set_ticket_quantity_js(row_id: int, target_count: int, expected_identity: str = "") -> str:
+    return (
+        SET_TICKET_QUANTITY_JS_TEMPLATE.replace("__ROW_ID__", str(int(row_id)))
+        .replace("__TARGET_COUNT__", str(int(target_count)))
+        .replace("__EXPECTED_IDENTITY__", json.dumps(str(expected_identity), ensure_ascii=True))
     )
 
 
@@ -1626,6 +1649,10 @@ class ShowtimesTakeoverFlow:
         self._seat_anchor_fallback_reported = False
         self._auth_gate_reported = False
         self._ticket_rows_missing_reported = False
+        self._ticket_row_missing_since = 0.0
+        self._bundle_fallback_reported = ""
+        self._bundle_only_signature: tuple[str, ...] = ()
+        self._bundle_only_since = 0.0
         self._ticket_quantity_done = False
         self._ticket_next_inflight = False
         self._ticket_next_started_at = 0.0
@@ -1639,6 +1666,7 @@ class ShowtimesTakeoverFlow:
         self._seat_url_started_at = 0.0
         self._concessions_next_inflight = False
         self._concessions_next_started_at = 0.0
+        self._concessions_wait_since = 0.0
         self._sale_time = _parse_sale_time(event.sale_time)
         self._invalid_sale_time = bool(str(event.sale_time or "").strip()) and self._sale_time is None
         self._official_sale_time: datetime | None = None
@@ -1964,33 +1992,100 @@ class ShowtimesTakeoverFlow:
         return True
 
     @staticmethod
+    def _row_identity(row: dict[str, Any]) -> str:
+        identity = str(row.get("identity") or row.get("label") or "").strip()
+        # Selected cards gain a "✕ 2" badge in front of the name; ignore it.
+        return _SELECTED_BADGE_RE.sub("", identity)
+
+    @staticmethod
+    def _row_quantity(row: dict[str, Any] | None) -> int:
+        try:
+            return int((row or {}).get("quantity"))
+        except (TypeError, ValueError):
+            return -1
+
+    @staticmethod
     def _pick_ticket_row(rows: list[dict[str, Any]], ticket_type: str) -> dict[str, Any] | None:
+        """Return the single product row to buy for ``ticket_type`` or ``None``.
+
+        Standard types (full/student/...): a pure movie ticket of that type wins.
+        If the screening sells no pure movie ticket at all (special events that
+        only offer a ticket bundle), the first bundle is used instead.  Another
+        pure ticket type (e.g. student when full was asked) is never substituted.
+        A custom ``ticket_type`` (e.g. a bundle name) matches that product by name.
+        """
         if not rows:
             return None
+        key = ticket_type.strip().lower()
+        standard = key in _STANDARD_TICKET_TYPES
         include = _ticket_keywords(ticket_type)
         exclude = _ticket_exclude_keywords(ticket_type)
 
-        best: dict[str, Any] | None = None
-        best_score = -10_000
-        for row in rows:
-            label = str(row.get("label") or "").lower()
-            score = 0
-            if _contains_any(label, include):
-                score += 20
-            if exclude and _contains_any(label, exclude):
-                score -= 18
-            quantity_raw = row.get("quantity")
-            try:
-                quantity = int(quantity_raw) if quantity_raw is not None else -1
-            except (TypeError, ValueError):
-                quantity = -1
-            if quantity >= 0:
-                score += 1
-            score -= int(row.get("top") or 0) // 100
-            if score > best_score:
-                best_score = score
-                best = row
-        return best if best is not None else rows[0]
+        candidates: list[tuple[int, int, dict[str, Any]]] = []
+        for index, row in enumerate(rows):
+            identity = ShowtimesTakeoverFlow._row_identity(row).lower()
+            if not identity or not _contains_any(identity, include):
+                continue
+            if standard and (_PACKAGE_TICKET_RE.search(identity) or _contains_any(identity, exclude)):
+                continue
+            # Prefer names that start with the keyword ("全票 NT$330" over "早場全票").
+            starts = any(identity.startswith(word.lower()) for word in include)
+            candidates.append((0 if starts else 1, index, row))
+        if candidates:
+            candidates.sort(key=lambda item: (item[0], item[1]))
+            return candidates[0][2]
+        if not standard:
+            return None
+        # No pure ticket of this type.  Only fall back when the page has no pure
+        # movie ticket of any kind, i.e. every product is a bundle.
+        bundles = [
+            row for row in rows
+            if _PACKAGE_TICKET_RE.search(ShowtimesTakeoverFlow._row_identity(row))
+        ]
+        if not bundles or len(bundles) != len(rows):
+            return None
+        return bundles[0]
+
+    @staticmethod
+    def _is_bundle_row(row: dict[str, Any]) -> bool:
+        return bool(_PACKAGE_TICKET_RE.search(ShowtimesTakeoverFlow._row_identity(row)))
+
+    async def _apply_row_quantity(self, row: dict[str, Any], target: int) -> int:
+        """Drive one row to ``target`` with verified DOM clicks; return the final count."""
+        try:
+            row_id = int(row.get("rowId") or 0)
+        except (TypeError, ValueError):
+            return -1
+        identity = self._row_identity(row)
+        current = self._row_quantity(row)
+        for _ in range(10):
+            if current == target:
+                break
+            result = await self.cdp.evaluate(_set_ticket_quantity_js(row_id, target, identity))
+            if not isinstance(result, dict):
+                return -1
+            current = self._row_quantity(result)
+            if result.get("reason") == "row-mismatch":
+                return -1
+            if current != target and not result.get("changed"):
+                break
+        return current
+
+    def _ticket_row_missing(self, ticket_type: str, rows: list[dict[str, Any]]) -> None:
+        """Stop (once the page has settled) when no pure movie ticket exists."""
+        now = asyncio.get_running_loop().time()
+        if not self._ticket_row_missing_since:
+            self._ticket_row_missing_since = now
+            self._report(f"Ticket rows found but no '{ticket_type}' movie ticket yet; re-checking.")
+            return
+        if now - self._ticket_row_missing_since < _TICKET_ROW_MISSING_GRACE_SECONDS:
+            return
+        names = "、".join(self._row_identity(row)[:24] for row in rows[:6])
+        self._warn(
+            f"找不到可購買的票種（{ticket_type}），不會改選其他票種，已停止。"
+            f"頁面上的票種：{names}"
+        )
+        self.request_stop()
 
     async def _set_ticket_quantity(self) -> bool:
         rows = list(await self.cdp.evaluate(READ_TICKET_ROWS_JS) or [])
@@ -2000,51 +2095,63 @@ class ShowtimesTakeoverFlow:
         ticket_type = str(self.config.showtimes.ticket_type or "full").strip() or "full"
         row = self._pick_ticket_row(rows, ticket_type=ticket_type)
         if not row:
-            self._report("Unable to locate a target ticket row.")
+            self._ticket_row_missing(ticket_type, rows)
             return False
-
+        self._ticket_row_missing_since = 0.0
+        target_identity = self._row_identity(row)
+        if ticket_type.lower() in _STANDARD_TICKET_TYPES and self._is_bundle_row(row):
+            # Bundle-only page: make sure it is not a half-rendered list where
+            # the plain ticket shows up a moment later.
+            signature = tuple(self._row_identity(item) for item in rows)
+            now = asyncio.get_running_loop().time()
+            if signature != self._bundle_only_signature:
+                self._bundle_only_signature = signature
+                self._bundle_only_since = now
+                return False
+            if now - self._bundle_only_since < _BUNDLE_FALLBACK_SETTLE_SECONDS:
+                return False
+            if self._bundle_fallback_reported != target_identity:
+                self._bundle_fallback_reported = target_identity
+                self._report(f"此場沒有純電影票，改選套票：{target_identity[:40]}")
+        else:
+            self._bundle_only_signature = ()
         target_count = max(1, int(self.event.ticket_count or 2))
-        try:
-            row_id = int(row.get("rowId") or 0)
-        except (TypeError, ValueError):
-            self._report("Ticket row does not expose a stable control identifier.")
-            return False
 
-        quantity_raw = row.get("quantity")
-        try:
-            current = int(quantity_raw) if quantity_raw is not None else -1
-        except (TypeError, ValueError):
-            current = -1
-        for _ in range(10):
-            if current == target_count:
-                break
-            result = await self.cdp.evaluate(_set_ticket_quantity_js(row_id, target_count))
-            if not isinstance(result, dict):
-                current = -1
-                break
-            result_quantity = result.get("quantity")
-            try:
-                current = int(result_quantity) if result_quantity is not None else -1
-            except (TypeError, ValueError):
-                current = -1
-            if current != target_count and not result.get("changed"):
-                break
+        # Anything else already in the cart (an earlier attempt, a bundle the
+        # site pre-selected) is cleared so only the movie ticket is submitted.
+        for other in rows:
+            if self._row_identity(other) == target_identity or self._row_quantity(other) <= 0:
+                continue
+            if await self._apply_row_quantity(other, 0) != 0:
+                self._report(f"Could not clear other product '{self._row_identity(other)[:24]}'; retrying.")
+                return False
+            self._report(f"Cleared other product '{self._row_identity(other)[:24]}'.")
+
+        current = await self._apply_row_quantity(row, target_count)
         if current != target_count:
             self._report(f"Ticket quantity not ready yet ({current}/{target_count}).")
             return False
 
+        # Re-read the page: the target must still be the same product with the
+        # requested count, and every other known quantity must be zero.
         verify_rows = list(await self.cdp.evaluate(READ_TICKET_ROWS_JS) or [])
-        verify_row = self._pick_ticket_row(verify_rows, ticket_type=ticket_type) if verify_rows else None
-        verify_raw = (verify_row or {}).get("quantity")
-        try:
-            verify_qty = int(verify_raw) if verify_raw is not None else -1
-        except (TypeError, ValueError):
-            verify_qty = -1
+        verify_row = next(
+            (item for item in verify_rows if self._row_identity(item) == target_identity),
+            None,
+        )
+        verify_qty = self._row_quantity(verify_row)
         if verify_qty != target_count:
             self._report(f"Ticket quantity not ready yet ({verify_qty}/{target_count}).")
             return False
+        if any(
+            self._row_quantity(item) > 0
+            for item in verify_rows
+            if self._row_identity(item) != target_identity
+        ):
+            self._report("Another product is still selected; re-checking before submit.")
+            return False
 
-        self._report(f"Ticket quantity set: {ticket_type} x {target_count}")
+        self._report(f"Ticket quantity set: {target_identity[:24]} x {target_count}")
         return True
 
     async def _dismiss_presale_if_present(self) -> bool:
@@ -2255,11 +2362,27 @@ class ShowtimesTakeoverFlow:
         if step_name == "concessions":
             payload = await self.cdp.evaluate(SKIP_CONCESSIONS_JS)
             if isinstance(payload, dict) and payload.get("clicked"):
+                self._concessions_wait_since = 0.0
                 self._report(f"Skipped concessions with zero extras: {payload.get('label')}")
                 return True
             reason = payload.get("reason") if isinstance(payload, dict) else "unreadable"
-            if reason in {"concessions-not-empty", "concessions-unverified", "concession-dialog", "ambiguous-skip", "unreadable"}:
-                self._warn("加購頁無法確認為零加購或略過按鈕不明；已停止，交由你檢查。")
+            if reason == "route-changed":
+                return False
+            if reason in {"concessions-not-empty", "ambiguous-skip"}:
+                self._warn(f"加購頁有已選餐點或略過按鈕不明（{reason}）；已停止，交由你檢查。")
+                self.request_stop()
+                return False
+            # The page is still rendering (no products / button yet): keep
+            # re-checking for a short while instead of stopping on first sight.
+            now = asyncio.get_running_loop().time()
+            if not self._concessions_wait_since:
+                self._concessions_wait_since = now
+                self._report(f"Concessions page not ready yet ({reason}); re-checking.")
+            elif now - self._concessions_wait_since >= _CONCESSIONS_SETTLE_SECONDS:
+                self._warn(
+                    f"加購頁 {_CONCESSIONS_SETTLE_SECONDS:g} 秒內無法確認為零加購（{reason}）；"
+                    "已停止，交由你檢查。"
+                )
                 self.request_stop()
             return False
         expected_paths = {
@@ -2612,6 +2735,7 @@ class ShowtimesTakeoverFlow:
             if state != "select_concessions":
                 self._concessions_next_inflight = False
                 self._concessions_next_started_at = 0.0
+                self._concessions_wait_since = 0.0
 
             if state == "confirm_order":
                 if not await self._wait_for_stable_confirm_order():
@@ -2731,6 +2855,8 @@ class ShowtimesTakeoverFlow:
                             await asyncio.sleep(1.0)
                             continue
                         self._auth_gate_reported = False
+                        if self._stop_requested:
+                            continue
                         if not self._ticket_rows_missing_reported:
                             self._ticket_rows_missing_reported = True
                             self._report("No ticket rows found; waiting for the page to finish loading.")
@@ -2763,6 +2889,7 @@ class ShowtimesTakeoverFlow:
                 ):
                     self._concessions_next_inflight = False
                     self._concessions_next_started_at = 0.0
+                    self._concessions_wait_since = 0.0
                     self._report("Concessions-page next timed out; retrying the guarded action.")
                 if self.config.showtimes.skip_concessions and not self._concessions_next_inflight:
                     self._concessions_next_inflight = await self._click_next_button("concessions")
@@ -2839,9 +2966,11 @@ class ShowtimesTakeoverFlow:
                 self._ticket_popup_confirmed = False
                 self._concessions_next_inflight = False
                 self._concessions_next_started_at = 0.0
+                self._concessions_wait_since = 0.0
                 self._last_seat_progress = ""
                 self._auth_gate_reported = False
                 self._ticket_rows_missing_reported = False
+                self._ticket_row_missing_since = 0.0
                 await asyncio.sleep(self.timing.cdp_recovery_delay_seconds)
         return False
 

@@ -1,0 +1,92 @@
+<!-- 秀泰在派遣板裡的設定畫面。由同資料夾的 dispatch_panel.js 載入：
+     data-slot="main" 放進「搶票設定」，data-slot="advanced" 放進「進階設定」。
+     id 一律用 s_／s- 開頭，避免和其他影城的畫面撞名。 -->
+<div data-slot="main">
+  <fieldset id="s-settings" class="form">
+    <div class="field">
+      <label for="s_showtime">場次</label>
+      <div class="inline">
+        <select id="s_showtime"><option value="">請先抓 Chrome 裡的場次</option></select>
+        <button type="button" class="btn" id="btn-s-fetch-showtimes" title="讀取 Chrome 目前頁面上的場次">抓場次</button>
+      </div>
+      <p class="hint" id="s-showtime-hint"></p>
+    </div>
+
+    <div class="grid2">
+      <div class="field">
+        <span class="label" id="s-count-label">張數</span>
+        <div class="seg" id="s-ticket-count-seg" role="radiogroup" aria-labelledby="s-count-label"></div>
+      </div>
+      <div class="field">
+        <label for="s_ticket_type">票種</label>
+        <select id="s_ticket_type"></select>
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="s_seat_selection_mode">選位模式</label>
+      <select id="s_seat_selection_mode">
+        <option value="manual">手動選位</option>
+        <option value="center_auto" selected>自動中央（系統判斷）</option>
+        <option value="center_anchor">指定中央座位（螺旋搜尋）</option>
+        <option value="top_right">搶票模式（最右上角優先）</option>
+      </select>
+      <p class="hint">中央優先連號；最右上角不等待連號。</p>
+    </div>
+    <div class="field" id="s-anchor-field" hidden>
+      <label for="s_seat_anchor">螺旋搜尋起點</label>
+      <input id="s_seat_anchor" type="text" inputmode="numeric" placeholder="例如：4排8號 或 4-8">
+      <p class="hint">指定座位已售出時仍會以它為中心向外找；該座位不存在時改用自動中央並發 Discord 警告。</p>
+    </div>
+    <div class="field">
+      <label class="switch"><input type="checkbox" id="s_skip_concessions" checked><span class="track"></span>自動略過加購頁</label>
+    </div>
+    <div class="field">
+      <label for="s_sale_time">開賣時間（台灣時間，可留空）</label>
+      <input id="s_sale_time" type="datetime-local" step="1">
+      <p class="hint">留空時依秀泰的未開賣提示持續重試；填寫只用來調整重試速度，不會只點一次。</p>
+    </div>
+    <div class="grid2">
+      <div class="field"><label for="s_seat_release_retry_seconds">無位重刷（秒）</label><input id="s_seat_release_retry_seconds" type="number" min="0.05" max="600" step="0.05"></div>
+      <div class="field"><label for="s_ticket_next_retry_seconds">送出後等待（秒）</label><input id="s_ticket_next_retry_seconds" type="number" min="0.05" max="600" step="0.05"></div>
+    </div>
+  </fieldset>
+
+  <details class="advanced" id="s-speed">
+    <summary>重試秒數設定</summary>
+    <fieldset id="s-settings-speed" class="form">
+      <p class="hint">按「開始接手」時套用。數字越小請求越頻繁，最低 0.05 秒。</p>
+      <div class="sub-h">尚未開賣</div>
+      <div class="grid2">
+        <div class="field"><label for="s_presale_far_retry_seconds">一般等待（秒）</label><input id="s_presale_far_retry_seconds" type="number" min="0.05" max="600" step="0.05"></div>
+        <div class="field"><label for="s_presale_near_retry_seconds">接近開賣等待（秒）</label><input id="s_presale_near_retry_seconds" type="number" min="0.05" max="600" step="0.05"></div>
+        <div class="field"><label for="s_presale_rush_retry_seconds">開賣瞬間等待（秒）</label><input id="s_presale_rush_retry_seconds" type="number" min="0.05" max="600" step="0.05"></div>
+      </div>
+      <div class="sub-h">場次與座位</div>
+      <div class="grid2">
+        <div class="field"><label for="s_seat_stale_refresh_seconds">座位頁重整等待（秒）</label><input id="s_seat_stale_refresh_seconds" type="number" min="0.05" max="600" step="0.05"></div>
+        <div class="field"><label for="s_event_restore_retry_seconds">跳回主畫面恢復等待（秒）</label><input id="s_event_restore_retry_seconds" type="number" min="0.05" max="600" step="0.05"></div>
+      </div>
+      <div class="sub-h">送出與連線</div>
+      <div class="grid2">
+        <div class="field"><label for="s_ticket_status_scan_seconds">票種結果掃描（秒）</label><input id="s_ticket_status_scan_seconds" type="number" min="0.05" max="600" step="0.05"></div>
+        <div class="field"><label for="s_concessions_next_retry_seconds">加購頁送出後等待（秒）</label><input id="s_concessions_next_retry_seconds" type="number" min="0.05" max="600" step="0.05"></div>
+        <div class="field"><label for="s_cdp_recovery_delay_seconds">Chrome 斷線重連等待（秒）</label><input id="s_cdp_recovery_delay_seconds" type="number" min="0.05" max="600" step="0.05"></div>
+      </div>
+      <button type="button" class="btn ghost sm" id="btn-s-timing-reset">恢復預設秒數</button>
+    </fieldset>
+  </details>
+</div>
+
+<div data-slot="advanced">
+  <fieldset id="s-settings-advanced" class="form">
+    <div class="grid2">
+      <div class="field"><label for="s_event_name">活動名稱（通知用）</label><input id="s_event_name" type="text" value="ShowTimes Takeover"></div>
+      <div class="field"><label for="s_page_url_substring">接手分頁網址關鍵字</label><input id="s_page_url_substring" type="text" value="showtimes.com.tw/ticketing"></div>
+    </div>
+  </fieldset>
+  <div class="danger-zone">
+    <button type="button" class="btn ghost sm" id="btn-s-clear-reservations" title="只清除本機舊紀錄，處理中的座位仍會保留；不取消訂票也不停止 bot。">清除座位避讓</button>
+    <span class="muted sm" id="s-reservation-note">同場派出多隻時，bot 之間會互相避開已保留的座位。</span>
+  </div>
+</div>

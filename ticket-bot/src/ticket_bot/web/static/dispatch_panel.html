@@ -1,0 +1,90 @@
+<!-- 威秀在派遣板裡的設定畫面。由同資料夾的 dispatch_panel.js 載入：
+     data-slot="main" 放進「搶票設定」，data-slot="advanced" 放進「進階設定」。 -->
+<div data-slot="main">
+  <fieldset id="settings" class="form">
+    <div class="field">
+      <label for="showtime">場次</label>
+      <div class="inline">
+        <select id="showtime"><option value="">接手目前頁面（不指定）</option></select>
+        <button type="button" class="btn" id="btn-fetch-showtimes" title="讀取 Chrome 目前頁面上的場次">抓場次</button>
+      </div>
+      <p class="hint" id="showtime-hint"></p>
+    </div>
+
+    <div class="grid2">
+      <div class="field">
+        <span class="label" id="count-label">張數</span>
+        <div class="seg" id="ticket-count-seg" role="radiogroup" aria-labelledby="count-label"></div>
+      </div>
+      <div class="field">
+        <label for="ticket_type">票種</label>
+        <select id="ticket_type"></select>
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="switch" style="margin-bottom: 10px"><input type="checkbox" id="sale_time_enabled"><span class="track"></span>等開賣時間再開始</label>
+      <div class="grid2" id="sale-fields">
+        <input type="date" id="sale_time_date" aria-label="開賣日期">
+        <input type="time" id="sale_time_time" value="12:00" aria-label="開賣時間">
+      </div>
+      <p class="hint" id="sale-hint">關閉時，按「開始接手」就立刻開始。</p>
+    </div>
+  </fieldset>
+
+  <div class="cases">
+    <div class="panel-sub">已存案件 <span class="muted sm">存下目前的場次與設定，重試時一鍵套用</span></div>
+    <div class="inline">
+      <select id="saved_case"><option value="">尚無已存案件</option></select>
+      <button type="button" class="btn" id="btn-case-apply">套用</button>
+      <button type="button" class="btn" id="btn-case-apply-start">套用並開始</button>
+    </div>
+    <p class="hint" id="case-detail"></p>
+    <div class="inline wrap">
+      <button type="button" class="btn ghost sm" id="btn-case-save">＋ 存成案件</button>
+      <button type="button" class="btn ghost sm danger-text" id="btn-case-delete">刪除選取的案件</button>
+    </div>
+  </div>
+
+  <details class="advanced" id="speed">
+    <summary>速度設定（每個環節的秒數）<span class="muted sm" id="speed-summary"></span></summary>
+    <fieldset id="settings-speed" class="form">
+      <p class="hint">留空就用預設值。數字越小越快，但重整太頻繁容易被威秀擋。每一格都有下限，填太小會自動調回下限。改了要下次按「開始」才生效。</p>
+      <div id="timing-knobs"></div>
+      <button type="button" class="btn ghost sm" id="btn-timing-reset">全部恢復預設</button>
+    </fieldset>
+  </details>
+</div>
+
+<div data-slot="advanced">
+  <fieldset id="settings-advanced" class="form">
+    <div class="grid2">
+      <div class="field"><label for="attach_debug_port">Chrome 連接埠</label><input id="attach_debug_port" type="number" min="1024" max="65535" value="9222"></div>
+      <div class="field"><label for="attach_page_url_substring">接手分頁網址關鍵字</label><input id="attach_page_url_substring" value="vscinemas.com.tw"></div>
+    </div>
+    <div class="field">
+      <span class="label" id="seat-label">備用選位</span>
+      <div class="seg" id="seat-seg" role="radiogroup" aria-labelledby="seat-label">
+        <button type="button" data-seat="center">中間</button><button type="button" data-seat="front">前排</button><button type="button" data-seat="back">後排</button>
+      </div>
+      <input type="hidden" id="seat_preference" value="center">
+      <p class="hint">威秀通常會自動排好座位，機器人直接按繼續。只有自動排的張數不夠時，才照這裡挑連在一起的空位。</p>
+    </div>
+    <div class="sub-h">iShow 登入（選填，只用這一次，不會儲存）</div>
+    <div class="grid2">
+      <div class="field"><label for="ishow_email">帳號</label><input id="ishow_email" type="email" autocomplete="off"></div>
+      <div class="field"><label for="ishow_password">密碼</label><input id="ishow_password" type="password" autocomplete="off"></div>
+    </div>
+    <div id="legacy-block">
+      <div class="sub-h">傳統模式（不接手 Chrome，自己找場次）</div>
+      <div class="grid2">
+        <div class="field"><label for="theater_code">影城</label><select id="theater_code"><option value="">請選擇影城</option></select></div>
+        <div class="field"><label for="theater_keyword">影城關鍵字</label><input id="theater_keyword"></div>
+        <div class="field"><label for="movie_keyword">電影關鍵字</label><input id="movie_keyword"></div>
+        <div class="field"><label for="showtime_keyword">場次關鍵字</label><input id="showtime_keyword" placeholder="19:30 / IMAX"></div>
+        <div class="field"><label for="watch_interval">監看間隔（秒）</label><input id="watch_interval" type="number" min="1" step="0.5" value="5"></div>
+      </div>
+      <div class="inline"><button type="button" class="btn" id="btn-run">傳統直接執行</button><button type="button" class="btn" id="btn-watch">傳統持續監看</button></div>
+    </div>
+  </fieldset>
+</div>

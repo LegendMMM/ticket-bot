@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>影城搶票</title>
+<link rel="icon" href="{{ url_for('static', filename='app.ico') }}">
+<link rel="stylesheet" href="/v/static/console.css">
+<link rel="stylesheet" href="{{ url_for('static', filename='cinema.css') }}">
+<script id="bots-meta" type="application/json">{{ bots|tojson }}</script>
+<script defer src="{{ url_for('static', filename='console.js') }}"></script>
+</head>
+<body data-platform="{{ bots[0].key if bots else '' }}" data-view="board">
+<div class="toast" id="toast" role="status" hidden></div>
+<div class="notices">
+  <div class="alert" id="alert" role="alert" hidden>
+    <div class="alert-body"><strong id="alert-title"></strong><span id="alert-text"></span></div>
+    <div class="alert-actions">
+      <button type="button" class="btn" id="alert-jump">跳到 Chrome</button>
+      <button type="button" class="btn ghost" id="alert-close" aria-label="關閉提醒">知道了</button>
+    </div>
+  </div>
+  <div class="offline" id="offline" role="status" hidden>控制台連線中斷，正在重新連線…</div>
+  <div class="offline" id="legacy-warning" role="status" hidden></div>
+  <div class="offline" id="bot-warning" role="status" hidden></div>
+</div>
+
+<!-- 派遣板：所有 bot 的總覽 -->
+<section class="board" id="board" aria-label="派遣板">
+  <header class="board-head">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div><strong>影城搶票</strong><span>派遣板</span></div>
+    </div>
+    <div class="board-totals" id="board-totals" role="status"></div>
+    <div class="board-actions">
+      <button type="button" class="discord-pill" data-open-discord title="Discord 通知設定（所有 bot 共用）">
+        <span class="dot" data-discord-dot></span><span data-discord-text>Discord 通知</span>
+      </button>
+      <button type="button" class="btn primary" id="btn-dispatch">＋ 派出 bot</button>
+    </div>
+  </header>
+  <div id="board-groups"><p class="muted pad">讀取 bot 中…</p></div>
+</section>
+
+<!-- 單一 bot 的詳細設定與紀錄 -->
+<div class="app" id="detail">
+
+  <aside class="rail" aria-label="所有 bot">
+    <button type="button" class="back-link" id="btn-back-rail">← 派遣板</button>
+    <div class="rail-head">
+      <span>BOT</span>
+      <button type="button" class="btn ghost sm" id="btn-new-job" title="派出一隻使用獨立 Chrome 的 bot">＋ 派出</button>
+    </div>
+    <ul class="task-list" id="task-list"><li class="muted pad">讀取 bot 中…</li></ul>
+    <div class="rail-foot">
+      <button type="button" class="discord-pill" data-open-discord title="Discord 通知設定（所有 bot 共用）">
+        <span class="dot" data-discord-dot></span><span data-discord-text>Discord 通知</span>
+      </button>
+    </div>
+  </aside>
+
+  <main class="stage">
+    <!-- 目前任務：固定在頂端 -->
+    <header class="task-head" id="task-head">
+      <div class="head-row">
+        <div class="head-title">
+          <button type="button" class="icon-btn back-btn" id="btn-back" title="回派遣板" aria-label="回派遣板">←</button>
+          <span class="status-dot" id="status-dot"></span>
+          <span class="tag" id="task-tag">威秀</span>
+          <h1 id="task-name">主要 bot</h1>
+          <button type="button" class="icon-btn" id="btn-rename" title="改名" hidden>✎</button>
+          <span class="chip" id="chrome-chip">Chrome 9222</span>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn" id="btn-jump" title="把這隻 bot 的 Chrome 視窗與訂票分頁叫到最前面">跳到 Chrome</button>
+          <button type="button" class="btn" id="btn-reset" hidden>重置</button>
+          <button type="button" class="btn primary" id="btn-primary">開始接手</button>
+        </div>
+      </div>
+      <div class="head-status">
+        <span class="status-text" id="status-text">待命</span>
+        <span class="sep">·</span>
+        <span id="phase-text">設定好後按「開始接手」</span>
+        <span class="countdown" id="countdown" hidden></span>
+      </div>
+      <ol class="stepper" id="stepper" aria-label="搶票進度" hidden></ol>
+      <div class="last-log" id="last-log" title=""></div>
+      <div class="status-detail" id="status-detail" hidden></div>
+    </header>
+
+    <div class="cols">
+      <!-- 設定 -->
+      <section class="panel" aria-label="搶票設定">
+        <div class="panel-h">
+          <h2>搶票設定</h2>
+          <span class="muted sm" id="save-state">讀取設定中…</span>
+        </div>
+
+        <div class="callout" id="chrome-callout">
+          <div>
+            <strong id="chrome-callout-title">Chrome 還沒開啟</strong>
+            <p id="chrome-callout-text"></p>
+          </div>
+          <button type="button" class="btn" id="btn-launch">開啟 Chrome</button>
+        </div>
+
+        <!-- 各家的設定畫面放這裡：自訂面板由 BOT 自己的資料夾提供，console.js 載入後各建一個 [data-bot] 容器 -->
+        <div id="panel-host">
+          <!-- 通用面板：照 BOT 提供的欄位畫出來 -->
+          <div id="panel-schema" hidden>
+            <div class="inspect" id="inspect-block">
+              <div class="inline">
+                <button type="button" class="btn" id="btn-inspect">讀取頁面</button>
+                <span class="hint" id="inspect-summary"></span>
+              </div>
+              <div class="inspect-choices" id="inspect-choices"></div>
+              <p class="hint" id="inspect-hint"></p>
+            </div>
+            <fieldset id="settings-schema" class="form"></fieldset>
+          </div>
+        </div>
+
+        <details class="advanced" id="advanced">
+          <summary>進階設定</summary>
+          <div id="panel-advanced">
+            <div id="panel-schema-advanced" hidden>
+              <div class="danger-zone" id="schema-actions"></div>
+              <p class="muted sm" id="schema-note"></p>
+            </div>
+          </div>
+          <div class="danger-zone" id="danger-zone" hidden>
+            <button type="button" class="btn ghost sm danger-text" id="btn-delete-job">收回這隻 bot</button>
+            <span class="muted sm" id="delete-note"></span>
+          </div>
+          <p class="muted sm" id="advanced-empty" hidden>這隻 bot 沒有進階設定。</p>
+        </details>
+      </section>
+
+      <!-- 紀錄 -->
+      <section class="panel log-panel" aria-label="執行紀錄">
+        <div class="panel-h">
+          <h2>執行紀錄</h2>
+          <div class="inline tight">
+            <label class="check sm"><input type="checkbox" id="log-important">只看重點</label>
+            <button type="button" class="btn ghost sm" id="btn-copy-log">複製</button>
+          </div>
+        </div>
+        <div class="logs" id="log-box" tabindex="0" aria-live="off"><div class="log muted">還沒有紀錄。</div></div>
+        <div class="muted sm" id="run-meta"></div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- 派出 bot：選影城 -->
+<dialog id="dlg-new" aria-labelledby="dlg-new-title">
+  <form method="dialog" class="dialog">
+    <div class="panel-h"><h2 id="dlg-new-title">派出 bot</h2><button class="icon-btn" value="" aria-label="關閉">✕</button></div>
+    <p class="muted sm">要派去哪一家影城？每隻 bot 使用自己的 Chrome，派出後登入、選好場次就能開始。</p>
+    <div class="cinema-pick">
+      {% for bot in bots %}<button class="btn" value="{{ bot.key }}"><span class="tag {{ bot.key }}">{{ bot.label }}</span>{{ bot.label }}影城</button>
+      {% endfor %}
+    </div>
+  </form>
+</dialog>
+
+<!-- Discord 設定 -->
+<dialog id="dlg-discord" aria-labelledby="dlg-discord-title">
+  <form method="dialog" class="dialog">
+    <div class="panel-h"><h2 id="dlg-discord-title">Discord 通知</h2><button class="icon-btn" value="close" aria-label="關閉">✕</button></div>
+    <p class="muted sm">所有影城的 bot 共用。到付款／確認訂單頁或被擋下時會通知你；通知不代表已付款。</p>
+    <p class="sm" id="discord-status">讀取中…</p>
+    <label class="switch"><input type="checkbox" id="discord_enabled" checked><span class="track"></span>啟用通知</label>
+    <div class="field">
+      <label for="discord_mention_user_id">通知時 @ 你（Discord 使用者 ID，選填）</label>
+      <input id="discord_mention_user_id" inputmode="numeric" autocomplete="off" placeholder="例如 123456789012345678">
+      <p class="hint">Discord 設定 → 進階 → 開發者模式，再對自己的頭像按右鍵「複製使用者 ID」。</p>
+    </div>
+    <div class="inline"><button type="button" class="btn" id="btn-discord-preferences">儲存</button><span class="muted sm" id="discord-preferences-status"></span></div>
+    <hr>
+    <div class="field">
+      <label for="discord_webhook_url">更換 Webhook URL（所有影城一起換）</label>
+      <input id="discord_webhook_url" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/…">
+    </div>
+    <div class="inline"><button type="button" class="btn" id="btn-discord-webhook">儲存並送測試通知</button></div>
+  </form>
+</dialog>
+
+<!-- 確認框：取代原生 confirm()/prompt()，內建瀏覽器不會顯示原生對話框 -->
+<dialog id="dlg-ask" aria-labelledby="dlg-ask-title">
+  <form method="dialog" class="dialog">
+    <h2 id="dlg-ask-title">確認</h2>
+    <p class="ask-text" id="dlg-ask-text"></p>
+    <input id="dlg-ask-input" autocomplete="off" aria-labelledby="dlg-ask-text" hidden>
+    <div class="ask-actions">
+      <button value="cancel" class="btn ghost" id="dlg-ask-cancel">取消</button>
+      <button value="ok" class="btn primary" id="dlg-ask-ok">確定</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

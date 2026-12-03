@@ -405,6 +405,7 @@ def test_load_config_showtimes_takeover_nested(tmp_path):
     assert cfg.showtimes.showtime_keyword == "19:00"
     assert cfg.showtimes.ticket_type == "student"
     assert cfg.showtimes.manual_seat_selection is True
+    assert cfg.showtimes.seat_selection_mode == "manual"
     assert cfg.showtimes.skip_concessions is False
     assert cfg.showtimes.takeover.enabled is True
     assert cfg.showtimes.takeover.debug_port == 9555
@@ -412,3 +413,25 @@ def test_load_config_showtimes_takeover_nested(tmp_path):
     assert cfg.showtimes.takeover.resolved_cdp_url() == "http://127.0.0.1:9555"
     assert cfg.showtimes.takeover_mode is True
     assert cfg.showtimes.attach_cdp_url == "http://127.0.0.1:9555"
+
+
+def test_load_config_showtimes_new_seat_mode_overrides_legacy_boolean(tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        textwrap.dedent(
+            """\
+            events: []
+            showtimes:
+              manual_seat_selection: true
+              seat_selection_mode: center_anchor
+              seat_anchor: 4-8
+            """
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+
+    cfg = load_config(str(tmp_path / "config.yaml"), str(tmp_path / ".env"))
+
+    assert cfg.showtimes.seat_selection_mode == "center_anchor"
+    assert cfg.showtimes.manual_seat_selection is False
+    assert cfg.showtimes.seat_anchor == "4排8號"

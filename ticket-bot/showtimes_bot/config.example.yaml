@@ -11,7 +11,8 @@ event:
 showtimes:
   showtime_keyword: "19:00"
   ticket_type: "full"      # full / student / child / senior / love
-  manual_seat_selection: false  # false = immediately select available seats and continue
+  seat_selection_mode: center_auto  # manual / center_auto / center_anchor / top_right
+  seat_anchor: ""  # required for center_anchor, e.g. 4排8號 or 4-8
   skip_concessions: true
   # Web console timing controls override these values for each run.
   presale_far_retry_seconds: 1.0

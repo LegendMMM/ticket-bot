@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -10,6 +11,44 @@ import yaml
 from dotenv import load_dotenv
 
 from ticket_bot.gemma_client import GemmaConfig
+
+
+SHOWTIMES_SEAT_SELECTION_MODES = frozenset(
+    {"manual", "center_auto", "center_anchor", "top_right"}
+)
+
+
+def normalize_showtimes_seat_selection_mode(
+    value: object,
+    *,
+    legacy_manual: bool = True,
+) -> str:
+    """Resolve the new seat mode while preserving the legacy boolean setting."""
+    mode = str(value or "").strip().lower()
+    if not mode:
+        return "manual" if legacy_manual else "center_auto"
+    if mode not in SHOWTIMES_SEAT_SELECTION_MODES:
+        choices = ", ".join(sorted(SHOWTIMES_SEAT_SELECTION_MODES))
+        raise ValueError(f"Invalid ShowTimes seat_selection_mode: {mode!r}; choose {choices}")
+    return mode
+
+
+def normalize_showtimes_seat_anchor(value: object, *, required: bool = False) -> str:
+    """Normalize either ``4排8號`` or ``4-8`` to the canonical Chinese label."""
+    text = str(value or "").strip()
+    if not text:
+        if required:
+            raise ValueError("ShowTimes seat_anchor is required for center_anchor mode")
+        return ""
+    match = re.fullmatch(r"(\d+)\s*排\s*(\d+)\s*號?", text)
+    if match is None:
+        match = re.fullmatch(r"(\d+)\s*[-－–—]\s*(\d+)", text)
+    if match is None:
+        raise ValueError("Invalid ShowTimes seat_anchor; use a value like 4排8號 or 4-8")
+    row, number = (int(part) for part in match.groups())
+    if row < 1 or number < 1:
+        raise ValueError("ShowTimes seat_anchor row and number must both be positive")
+    return f"{row}排{number}號"
 
 
 @dataclass
@@ -141,7 +180,10 @@ class ShowtimesConfig:
     showtime_keyword: str = ""
     ticket_type: str = "full"  # full / student / child / senior / love
     manual_seat_selection: bool = True
+    seat_selection_mode: str = ""  # manual / center_auto / center_anchor / top_right
+    seat_anchor: str = ""  # canonical form: 4排8號
     skip_concessions: bool = True
+    ticket_release_schedule: bool = False  # Legacy input, ignored; normal retries at all times.
     presale_far_retry_seconds: float = 1.0
     presale_near_retry_seconds: float = 0.2
     presale_rush_retry_seconds: float = 0.05
@@ -461,6 +503,19 @@ def load_config(config_path: str = "config.yaml", env_path: str = ".env") -> App
     showtimes_raw["attach_page_url_substring"] = (
         showtimes_raw.get("attach_page_url_substring")
         or showtimes_takeover.page_url_substring
+    )
+    legacy_manual_seat_selection = bool(
+        showtimes_raw.get("manual_seat_selection", True)
+    )
+    seat_selection_mode = normalize_showtimes_seat_selection_mode(
+        showtimes_raw.get("seat_selection_mode"),
+        legacy_manual=legacy_manual_seat_selection,
+    )
+    showtimes_raw["seat_selection_mode"] = seat_selection_mode
+    showtimes_raw["manual_seat_selection"] = seat_selection_mode == "manual"
+    showtimes_raw["seat_anchor"] = normalize_showtimes_seat_anchor(
+        showtimes_raw.get("seat_anchor"),
+        required=seat_selection_mode == "center_anchor",
     )
     showtimes = ShowtimesConfig(**showtimes_raw)
 

@@ -165,3 +165,350 @@ def test_url_navigation_rejects_changed_route(path):
     script=flow.NAVIGATE_SEATS_AFTER_FAILURE_JS.replace("__EXPECTED_URL__",json.dumps("https://www.showtimes.com.tw/ticketing/cart/selectTicketTypes/123"))
     result=run_dom(f"location.pathname={json.dumps(path)};location.href='https://www.showtimes.com.tw'+location.pathname;",script)
     assert result["results"]==[{"scheduled":False}]
+
+
+# --- Pure movie ticket only -------------------------------------------------
+
+TICKET_PAGE = "location.pathname='/ticketing/cart/selectTicketTypes/123';"
+
+
+def _read_rows(setup):
+    from ticket_bot.showtimes_takeover import flow
+    return run_dom(TICKET_PAGE + setup, flow.READ_TICKET_ROWS_JS)["results"][0]
+
+
+def test_read_rows_exposes_identity_without_quantity_controls():
+    rows = _read_rows("addCard('吉伊卡哇鑰匙圈套票');addCard('全票',1);")
+    assert [r["identity"] for r in rows] == ["吉伊卡哇鑰匙圈套票", "全票"]
+    assert [r["quantity"] for r in rows] == [0, 1]
+
+
+def test_read_rows_ignores_add_on_text_buttons():
+    rows = _read_rows("addCard('全票');nodes.push(node('加購'),node('加入購物車'));")
+    assert [r["identity"] for r in rows] == ["全票"]
+
+
+def test_read_rows_returns_nothing_outside_ticket_page():
+    from ticket_bot.showtimes_takeover import flow
+    result = run_dom("location.pathname='/ticketing/cart/selectSeats';addCard('全票');",
+                     flow.READ_TICKET_ROWS_JS)
+    assert result["results"] == [[]]
+
+
+def test_set_quantity_clicks_only_the_named_movie_ticket():
+    from ticket_bot.showtimes_takeover import flow
+    result = run_dom(TICKET_PAGE + "addCard('特別場套票');addCard('全票');",
+                     flow._set_ticket_quantity_js(1, 1, "全票"))
+    assert result["clicks"] == ["全票"]
+    assert result["quantities"] == [0, 1]
+    assert result["results"][0]["reason"] == "ready"
+
+
+def test_set_quantity_follows_identity_when_rows_reorder():
+    from ticket_bot.showtimes_takeover import flow
+    # rowId 0 was "全票" when read, but the page re-rendered with a bundle first.
+    result = run_dom(TICKET_PAGE + "addCard('特別場套票');addCard('全票');",
+                     flow._set_ticket_quantity_js(0, 1, "全票"))
+    assert result["clicks"] == ["全票"]
+    assert result["quantities"] == [0, 1]
+
+
+def test_set_quantity_refuses_when_identity_is_gone():
+    from ticket_bot.showtimes_takeover import flow
+    result = run_dom(TICKET_PAGE + "addCard('特別場套票');",
+                     flow._set_ticket_quantity_js(0, 1, "全票"))
+    assert result["clicks"] == []
+    assert result["results"][0]["reason"] == "row-mismatch"
+
+
+@pytest.mark.parametrize("labels", [
+    ["學生票"],
+    ["學生票", "特別場套票"],
+    ["敬老票", "愛心票"],
+])
+def test_full_ticket_never_substitutes_another_ticket_type(labels):
+    rows = [{"rowId": str(i), "label": label, "quantity": 0} for i, label in enumerate(labels)]
+    assert ShowtimesTakeoverFlow._pick_ticket_row(rows, ticket_type="full") is None
+
+
+@pytest.mark.parametrize("labels,expected", [
+    (["$750 《蜘蛛人：重生日》紐約天際線場套票 電影票 ✕ 1、特典兌換券 ✕ 1"], "0"),
+    (["吉伊卡哇鑰匙圈套票", "吉伊卡哇單人套票"], "0"),
+    (["全票+爆米花套餐"], "0"),
+])
+def test_bundle_only_screening_uses_the_first_bundle(labels, expected):
+    rows = [{"rowId": str(i), "identity": label, "quantity": 0} for i, label in enumerate(labels)]
+    assert ShowtimesTakeoverFlow._pick_ticket_row(rows, ticket_type="full")["rowId"] == expected
+
+
+def test_full_ticket_skips_bundle_even_when_listed_first():
+    rows = [
+        {"rowId": "0", "identity": "全票套票（含鑰匙圈）", "quantity": 0},
+        {"rowId": "1", "identity": "全票 NT$330", "quantity": 0},
+        {"rowId": "2", "identity": "學生票 NT$290", "quantity": 0},
+    ]
+    assert ShowtimesTakeoverFlow._pick_ticket_row(rows, ticket_type="full")["rowId"] == "1"
+
+
+def test_student_ticket_picks_student_row():
+    rows = [{"rowId": "0", "identity": "全票", "quantity": 0},
+            {"rowId": "1", "identity": "學生票", "quantity": 0}]
+    assert ShowtimesTakeoverFlow._pick_ticket_row(rows, ticket_type="student")["rowId"] == "1"
+
+
+def test_named_bundle_is_an_explicit_opt_in():
+    rows = [{"rowId": "0", "identity": "全票", "quantity": 0},
+            {"rowId": "1", "identity": "吉伊卡哇鑰匙圈套票", "quantity": 0}]
+    assert ShowtimesTakeoverFlow._pick_ticket_row(rows, ticket_type="鑰匙圈套票")["rowId"] == "1"
+
+
+def _bot(ticket_count=2):
+    return ShowtimesTakeoverFlow(AppConfig(), EventConfig(
+        name="test", platform="showtimes", url="", ticket_count=ticket_count))
+
+
+@pytest.mark.asyncio
+async def test_no_matching_ticket_stops_and_warns_without_clicking(monkeypatch):
+    from ticket_bot.showtimes_takeover import flow
+    bot = _bot()
+    warnings = []
+    bot._warning_callback = warnings.append
+    rows = [{"rowId": "0", "identity": "學生票", "label": "學生票 - 0 +", "quantity": 0}]
+
+    async def fake_evaluate(expr):
+        if expr == flow.READ_TICKET_ROWS_JS:
+            return rows
+        pytest.fail("Must not click a different ticket type")
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+
+    assert await bot._set_ticket_quantity() is False
+    assert not bot._stop_requested  # first sighting only re-checks (page may still render)
+    bot._ticket_row_missing_since -= flow._TICKET_ROW_MISSING_GRACE_SECONDS + 1
+    assert await bot._set_ticket_quantity() is False
+    assert bot._stop_requested
+    assert len(warnings) == 1 and "學生票" in warnings[0]
+
+
+@pytest.mark.asyncio
+async def test_bundle_only_screening_buys_exactly_that_bundle(monkeypatch):
+    from ticket_bot.showtimes_takeover import flow
+    bot = _bot(ticket_count=2)
+    name = "$750 《蜘蛛人：重生日》紐約天際線場套票 電影票 ✕ 1"
+    state = {"qty": 0}
+    reports = []
+    bot._status_callback = reports.append
+
+    async def fake_evaluate(expr):
+        if expr == flow.READ_TICKET_ROWS_JS:
+            return [{"rowId": "0", "identity": name, "quantity": state["qty"]}]
+        assert expr == flow._set_ticket_quantity_js(0, 2, name)
+        state["qty"] += 1
+        return {"changed": True, "quantity": state["qty"]}
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+
+    assert await bot._set_ticket_quantity() is False  # first bundle-only view: settle
+    assert state["qty"] == 0
+    bot._bundle_only_since -= flow._BUNDLE_FALLBACK_SETTLE_SECONDS + 0.01
+    assert await bot._set_ticket_quantity() is True
+    assert state["qty"] == 2
+    assert not bot._stop_requested
+    assert any("改選套票" in r for r in reports)
+
+
+@pytest.mark.asyncio
+async def test_two_bundles_never_both_selected(monkeypatch):
+    """Regression: keychain bundle 1 + single bundle 1 instead of 2 of one bundle."""
+    from ticket_bot.showtimes_takeover import flow
+    bot = _bot(ticket_count=2)
+    state = {"鑰匙圈套票": 0, "單人套票": 1}
+    calls = []
+
+    async def fake_evaluate(expr):
+        if expr == flow.READ_TICKET_ROWS_JS:
+            return [{"rowId": "0", "identity": "鑰匙圈套票", "quantity": state["鑰匙圈套票"]},
+                    {"rowId": "1", "identity": "單人套票", "quantity": state["單人套票"]}]
+        if expr == flow._set_ticket_quantity_js(1, 0, "單人套票"):
+            calls.append("clear")
+            state["單人套票"] = 0
+            return {"changed": True, "quantity": 0}
+        if expr == flow._set_ticket_quantity_js(0, 2, "鑰匙圈套票"):
+            calls.append("set")
+            state["鑰匙圈套票"] += 1
+            return {"changed": True, "quantity": state["鑰匙圈套票"]}
+        pytest.fail(f"Unexpected page operation: {expr[:80]}")
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+
+    assert await bot._set_ticket_quantity() is False
+    bot._bundle_only_since -= flow._BUNDLE_FALLBACK_SETTLE_SECONDS + 0.01
+    assert await bot._set_ticket_quantity() is True
+    assert state == {"鑰匙圈套票": 2, "單人套票": 0}
+    assert calls[0] == "clear"
+
+
+def test_identity_keeps_price_digits():
+    rows = _read_rows("addCard('$750 紐約天際線場套票 電影票 ✕ 1');")
+    assert rows[0]["identity"] == "$750 紐約天際線場套票 電影票 ✕ 1"
+
+
+@pytest.mark.asyncio
+async def test_late_rendered_movie_ticket_is_still_used(monkeypatch):
+    from ticket_bot.showtimes_takeover import flow
+    bot = _bot(ticket_count=1)
+    pages = iter([
+        [{"rowId": "0", "identity": "特別場套票", "quantity": 0}],
+        [{"rowId": "0", "identity": "特別場套票", "quantity": 0},
+         {"rowId": "1", "identity": "全票", "quantity": 0}],
+        [{"rowId": "0", "identity": "特別場套票", "quantity": 0},
+         {"rowId": "1", "identity": "全票", "quantity": 1}],
+    ])
+
+    async def fake_evaluate(expr):
+        if expr == flow.READ_TICKET_ROWS_JS:
+            return next(pages)
+        assert expr == flow._set_ticket_quantity_js(1, 1, "全票")
+        return {"changed": True, "reason": "ready", "quantity": 1}
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+
+    assert await bot._set_ticket_quantity() is False
+    assert await bot._set_ticket_quantity() is True
+    assert not bot._stop_requested
+
+
+@pytest.mark.asyncio
+async def test_preselected_bundle_is_cleared_before_movie_ticket(monkeypatch):
+    from ticket_bot.showtimes_takeover import flow
+    bot = _bot(ticket_count=2)
+    state = {"套票": 1, "全票": 0}
+    calls = []
+
+    def rows():
+        return [{"rowId": "0", "identity": "特別場套票", "quantity": state["套票"]},
+                {"rowId": "1", "identity": "全票", "quantity": state["全票"]}]
+
+    async def fake_evaluate(expr):
+        if expr == flow.READ_TICKET_ROWS_JS:
+            return rows()
+        if expr == flow._set_ticket_quantity_js(0, 0, "特別場套票"):
+            calls.append("clear-bundle")
+            state["套票"] = 0
+            return {"changed": True, "reason": "ready", "quantity": 0}
+        if expr == flow._set_ticket_quantity_js(1, 2, "全票"):
+            calls.append("set-ticket")
+            state["全票"] += 1
+            return {"changed": True, "quantity": state["全票"]}
+        pytest.fail(f"Unexpected page operation: {expr[:80]}")
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+
+    assert await bot._set_ticket_quantity() is True
+    assert calls == ["clear-bundle", "set-ticket", "set-ticket"]
+    assert state == {"套票": 0, "全票": 2}
+
+
+@pytest.mark.asyncio
+async def test_submission_blocked_if_other_product_reappears(monkeypatch):
+    from ticket_bot.showtimes_takeover import flow
+    bot = _bot(ticket_count=1)
+    pages = iter([
+        [{"rowId": "0", "identity": "全票", "quantity": 1},
+         {"rowId": "1", "identity": "特別場套票", "quantity": 0}],
+        [{"rowId": "0", "identity": "全票", "quantity": 1},
+         {"rowId": "1", "identity": "特別場套票", "quantity": 1}],
+    ])
+
+    async def fake_evaluate(expr):
+        if expr == flow.READ_TICKET_ROWS_JS:
+            return next(pages)
+        pytest.fail("No click expected: target already at count")
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+
+    assert await bot._set_ticket_quantity() is False
+
+
+# --- Concessions skip on the real ShowTimes layout ---------------------------
+
+CONCESSIONS_PAGE = "location.pathname='/ticketing/cart/selectConcessions';"
+
+
+def test_concessions_live_layout_skips_with_confirm_order():
+    from ticket_bot.showtimes_takeover import flow
+    result = run_dom(CONCESSIONS_PAGE + "addCard('$360 小小兵復古攝影機膠捲杯');addCard('$149 BOB導演購物袋');"
+                     "nodes.push(node('已選 0 項餐點'),node('確認訂單'));", flow.SKIP_CONCESSIONS_JS)
+    assert result["clicks"] == ["確認訂單"]
+
+
+def test_concessions_cart_summary_alone_is_zero_evidence():
+    from ticket_bot.showtimes_takeover import flow
+    result = run_dom(CONCESSIONS_PAGE + "nodes.push(node('已選 0 項餐點'),node('確認訂單'));",
+                     flow.SKIP_CONCESSIONS_JS)
+    assert result["clicks"] == ["確認訂單"]
+
+
+def test_concessions_cart_summary_nonzero_blocks_skip():
+    from ticket_bot.showtimes_takeover import flow
+    result = run_dom(CONCESSIONS_PAGE + "addCard('$360 杯');nodes.push(node('已選 1 項餐點'),node('確認訂單'));",
+                     flow.SKIP_CONCESSIONS_JS)
+    assert result["clicks"] == []
+    assert result["results"][0]["reason"] == "concessions-not-empty"
+
+
+def test_concessions_before_render_reports_not_ready():
+    from ticket_bot.showtimes_takeover import flow
+    result = run_dom(CONCESSIONS_PAGE, flow.SKIP_CONCESSIONS_JS)
+    assert result["clicks"] == []
+    assert result["results"][0]["reason"] == "skip-not-ready"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["skip-not-ready", "concessions-loading", "concessions-unverified",
+                                    "concession-dialog"])
+async def test_concessions_waits_for_render_before_giving_up(monkeypatch, reason):
+    from ticket_bot.showtimes_takeover import flow
+    bot = _bot()
+    warnings = []
+    bot._warning_callback = warnings.append
+
+    async def fake_evaluate(expr):
+        assert expr == flow.SKIP_CONCESSIONS_JS
+        return {"clicked": False, "reason": reason}
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+
+    assert await bot._click_next_button("concessions") is False
+    assert await bot._click_next_button("concessions") is False
+    assert not bot._stop_requested and not warnings
+    bot._concessions_wait_since -= flow._CONCESSIONS_SETTLE_SECONDS + 0.1
+    assert await bot._click_next_button("concessions") is False
+    assert bot._stop_requested and len(warnings) == 1
+
+
+@pytest.mark.asyncio
+async def test_concessions_skip_succeeds_after_page_renders(monkeypatch):
+    bot = _bot()
+    replies = iter([{"clicked": False, "reason": "skip-not-ready"},
+                    {"clicked": True, "label": "確認訂單"}])
+
+    async def fake_evaluate(expr):
+        return next(replies)
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+
+    assert await bot._click_next_button("concessions") is False
+    assert await bot._click_next_button("concessions") is True
+    assert not bot._stop_requested
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["concessions-not-empty", "ambiguous-skip"])
+async def test_concessions_real_selection_stops_immediately(monkeypatch, reason):
+    bot = _bot()
+
+    async def fake_evaluate(expr):
+        return {"clicked": False, "reason": reason}
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+
+    assert await bot._click_next_button("concessions") is False
+    assert bot._stop_requested
+
+
+def test_identity_ignores_selected_badge():
+    rows = _read_rows("addCard('✕ 2 $750 紐約天際線場套票 電影票 ✕ 1');")
+    assert rows[0]["identity"] == "$750 紐約天際線場套票 電影票 ✕ 1"
+    assert ShowtimesTakeoverFlow._row_identity({"identity": "✕ 1 $750 套票"}) == "$750 套票"

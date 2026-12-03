@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<title>美麗華搶票控制台</title>
+<link rel="stylesheet" href="/static/console.css"><script src="/static/console.js" defer></script>
+</head>
+<body><div class="page">
+<header class="hero"><a class="brand" href="/" aria-label="美麗華搶票控制台，預設任務"><span class="brand-mark" aria-hidden="true">M</span><span>美麗華搶票<span class="brand-caption">控制台</span></span></a><div class="hero-note">自動選票與選位 · 到付款頁交給你</div></header>
+<div class="workspace">
+<aside class="card jobs-card" aria-labelledby="jobs-heading">
+<div class="section-kicker">工作空間</div><h2 id="jobs-heading">我的任務</h2>
+<div class="jobs-list" id="job-list" aria-label="任務清單"></div>
+<div class="job-create"><input id="job-name" maxlength="60" aria-label="新任務名稱" placeholder="新任務名稱"><button class="btn-secondary" id="job-add" type="button">＋ 新增任務</button><button class="btn-secondary" id="job-copy" type="button">複製目前任務</button></div>
+<button class="job-clear" id="job-release" type="button">清除目前任務避讓紀錄</button>
+<details class="sidebar-help"><summary>多開與避讓說明</summary><p class="hint">每個任務使用獨立 Chrome、設定與紀錄，需各自登入。切換、新增或複製不會自動開始訂票。</p><p class="hint">同場次共用座位避讓，重啟後仍保留。請先在官網取消或確認訂單失效，再清除避讓紀錄；此操作不會替你取消訂單。</p></details>
+</aside>
+<main class="main-column">
+<div class="page-heading"><div class="section-kicker">目前任務</div><h1 id="job-title">預設任務</h1><p>設定想看的場次，剩下交給接手流程。</p><p id="job-current"></p></div>
+<form id="task-form" class="task-settings">
+<section class="card setup-card">
+<div class="step-heading"><span class="step-number">1</span><div><h2>連接目標場次</h2><p>先開啟專用瀏覽器，登入並停在目標場次頁。</p></div></div>
+<button class="btn-secondary launch-button" id="browser" type="button">開啟美麗華 Chrome <span aria-hidden="true">↗</span></button>
+<div class="field"><label for="target_mode">搶票模式</label><select id="target_mode"><option value="url">已有場次連結</option><option value="discover">開賣找場次</option></select></div>
+<div id="discovery-fields" hidden>
+<div class="field"><label for="movie_name">想搶的場次／電影完整名稱</label><input id="movie_name" maxlength="200" placeholder="例如 挖掘者_特別場" autocomplete="off"><p class="hint">請依公告填寫完整中文名稱，包含「特別場」等標示；不會用模糊關鍵字改選其他電影。</p></div>
+<div class="row"><div class="field"><label for="show_date">觀影日期</label><input id="show_date" type="date"></div><div class="field"><label for="show_time">場次時間</label><input id="show_time" type="time"></div></div>
+<p class="hint">先在專用 Chrome 登入並停在場次列表。到開賣時間刷新尋找；找到唯一相符場次才接續選票。找不到持續等待，多個相符則提示核對。</p>
+</div>
+<div class="field" id="target-url-field"><label for="target_url">場次票種頁網址</label><div class="showtime-row"><input id="target_url" type="url" required placeholder="貼上美麗華場次連結" autocomplete="off"><button class="btn-secondary" id="inspect" type="button">讀取場次</button></div><p class="hint" id="page-summary"></p><div id="showtimes"></div></div>
+<p class="hint">指定場次或活動票尚未開放時持續等待，不會改選其他場次或票種。</p>
+<div class="section-divider"></div>
+<div class="step-heading"><span class="step-number">2</span><div><h2>票數與座位</h2><p>選擇你的優先順序。</p></div></div>
+<div class="row"><div class="field"><label for="ticket_count">張數</label><select id="ticket_count"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></div><div class="field"><label for="ticket_type">票種</label><input id="ticket_type" list="ticket-options" value="活動票" required autocomplete="off"><datalist id="ticket-options"></datalist></div></div>
+<div class="field"><label for="seat_mode">選位模式</label><select id="seat_mode"><option value="center">自動中央（優先連號）</option><option value="first">搶票模式（右上優先）</option><option value="manual">手動選位</option></select></div>
+<div class="field"><label for="anchor">偏好座位（選填）</label><input id="anchor" placeholder="例如 G12" maxlength="8" autocomplete="off"><div class="hint">自動中央模式會優先靠近指定座位。</div></div>
+<label class="check"><input id="allow_split" type="checkbox">允許分散座位</label>
+</section>
+<details id="timing-settings" class="card advanced-card"><summary><span>開賣時間與重試設定</span><span class="summary-note">台灣時間</span></summary><div class="details-body">
+<div class="field"><label for="sale_time">開賣時間（台灣時間）</label><input id="sale_time" type="datetime-local"><div class="hint">開賣找場次模式必填；已有連結模式可留空立即開始。</div></div>
+<div class="field"><label for="wait_seconds">等待重試間隔（秒）</label><input id="wait_seconds" type="number" min="2" max="60" value="5" required><div class="hint">等待場次與座位沒有時間上限，直到符合條件或你按停止。</div></div>
+</div></details>
+</form>
+<details class="card advanced-card"><summary><span>Discord 通知</span><span class="summary-note">目前任務</span></summary><div class="details-body">
+<form id="discord-form"><p class="hint">通知附任務名稱，核對付款頁後提醒接手，並標示尚未付款。</p><p id="discord-status" aria-live="polite">讀取通知設定中…</p>
+<label class="check"><input id="discord-enabled" type="checkbox">啟用 Discord 通知</label><label class="check"><input id="discord-mention" type="checkbox">標記秀泰設定的 Discord 使用者</label>
+<div class="field"><label for="discord-webhook">美麗華專用 Webhook（選填）</label><input id="discord-webhook" type="password" autocomplete="new-password" placeholder="留空保留目前設定"><div class="hint">預設沿用秀泰頻道；各任務可獨立設定。</div></div>
+<div class="actions"><button class="btn-secondary" id="discord-save" type="submit">儲存設定</button><button class="btn-secondary" id="discord-test" type="button">測試通知</button><button class="btn-secondary" id="discord-reset" type="button">改用秀泰頻道</button></div></form>
+</div></details>
+</main>
+<aside class="monitor-column" aria-label="任務操作與狀態">
+<section class="card monitor-card"><div class="section-kicker">即時狀態</div><div class="status" role="status" aria-live="polite"><div class="dot" id="status-dot"></div><div><div id="status">待命</div><p id="message">讀取控制台狀態中…</p></div></div><div id="details"></div>
+<div id="notice" class="connection-notice" role="alert" hidden></div>
+<div class="run-actions"><button class="btn-primary" id="start" type="submit" form="task-form">開始接手</button><button class="btn-danger" id="stop" type="button" disabled>停止</button></div>
+<div class="safety-note"><strong>付款由你完成</strong><p>核對場次、座位與金額後，自動勾選條款並送出一次確認。到確認頁不代表購票成功；抵達已核對的綠界付款頁才停止並通知；填卡與付款由你完成。</p></div>
+</section>
+<details class="card log-card" open><summary><span>執行紀錄</span><span class="summary-note">Log</span></summary><ol class="logs" id="events" tabindex="0" aria-label="執行紀錄"><li>等待執行紀錄…</li></ol></details>
+</aside>
+</div></div></body></html>

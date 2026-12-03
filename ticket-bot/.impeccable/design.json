@@ -1,0 +1,351 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-10-13T18:52:31.710Z",
+  "title": "Design System: ShowTimes console",
+  "extensions": {
+    "colorMeta": {
+      "accent": {
+        "role": "primary",
+        "displayName": "accent",
+        "tonalRamp": [
+          "oklch(15.00% 0.1808 257.93)",
+          "oklch(26.43% 0.1808 257.93)",
+          "oklch(37.86% 0.1808 257.93)",
+          "oklch(49.29% 0.1808 257.93)",
+          "oklch(60.71% 0.1808 257.93)",
+          "oklch(72.14% 0.1808 257.93)",
+          "oklch(83.57% 0.1808 257.93)",
+          "oklch(95.00% 0.1808 257.93)"
+        ]
+      },
+      "accent-hover": {
+        "role": "primary",
+        "displayName": "accent-hover",
+        "tonalRamp": [
+          "oklch(15.00% 0.1558 257.70)",
+          "oklch(26.43% 0.1558 257.70)",
+          "oklch(37.86% 0.1558 257.70)",
+          "oklch(49.29% 0.1558 257.70)",
+          "oklch(60.71% 0.1558 257.70)",
+          "oklch(72.14% 0.1558 257.70)",
+          "oklch(83.57% 0.1558 257.70)",
+          "oklch(95.00% 0.1558 257.70)"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "ink",
+        "tonalRamp": [
+          "oklch(15.00% 0.0273 257.53)",
+          "oklch(26.43% 0.0273 257.53)",
+          "oklch(37.86% 0.0273 257.53)",
+          "oklch(49.29% 0.0273 257.53)",
+          "oklch(60.71% 0.0273 257.53)",
+          "oklch(72.14% 0.0273 257.53)",
+          "oklch(83.57% 0.0273 257.53)",
+          "oklch(95.00% 0.0273 257.53)"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "muted",
+        "tonalRamp": [
+          "oklch(15.00% 0.0311 257.08)",
+          "oklch(26.43% 0.0311 257.08)",
+          "oklch(37.86% 0.0311 257.08)",
+          "oklch(49.29% 0.0311 257.08)",
+          "oklch(60.71% 0.0311 257.08)",
+          "oklch(72.14% 0.0311 257.08)",
+          "oklch(83.57% 0.0311 257.08)",
+          "oklch(95.00% 0.0311 257.08)"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "line",
+        "tonalRamp": [
+          "oklch(15.00% 0.0158 257.20)",
+          "oklch(26.43% 0.0158 257.20)",
+          "oklch(37.86% 0.0158 257.20)",
+          "oklch(49.29% 0.0158 257.20)",
+          "oklch(60.71% 0.0158 257.20)",
+          "oklch(72.14% 0.0158 257.20)",
+          "oklch(83.57% 0.0158 257.20)",
+          "oklch(95.00% 0.0158 257.20)"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "surface",
+        "tonalRamp": [
+          "oklch(15.00% 0.0000 89.88)",
+          "oklch(26.43% 0.0000 89.88)",
+          "oklch(37.86% 0.0000 89.88)",
+          "oklch(49.29% 0.0000 89.88)",
+          "oklch(60.71% 0.0000 89.88)",
+          "oklch(72.14% 0.0000 89.88)",
+          "oklch(83.57% 0.0000 89.88)",
+          "oklch(95.00% 0.0000 89.88)"
+        ]
+      },
+      "canvas": {
+        "role": "neutral",
+        "displayName": "canvas",
+        "tonalRamp": [
+          "oklch(15.00% 0.0063 255.48)",
+          "oklch(26.43% 0.0063 255.48)",
+          "oklch(37.86% 0.0063 255.48)",
+          "oklch(49.29% 0.0063 255.48)",
+          "oklch(60.71% 0.0063 255.48)",
+          "oklch(72.14% 0.0063 255.48)",
+          "oklch(83.57% 0.0063 255.48)",
+          "oklch(95.00% 0.0063 255.48)"
+        ]
+      },
+      "ok": {
+        "role": "neutral",
+        "displayName": "ok",
+        "tonalRamp": [
+          "oklch(15.00% 0.1088 152.50)",
+          "oklch(26.43% 0.1088 152.50)",
+          "oklch(37.86% 0.1088 152.50)",
+          "oklch(49.29% 0.1088 152.50)",
+          "oklch(60.71% 0.1088 152.50)",
+          "oklch(72.14% 0.1088 152.50)",
+          "oklch(83.57% 0.1088 152.50)",
+          "oklch(95.00% 0.1088 152.50)"
+        ]
+      },
+      "err": {
+        "role": "neutral",
+        "displayName": "err",
+        "tonalRamp": [
+          "oklch(15.00% 0.1745 26.28)",
+          "oklch(26.43% 0.1745 26.28)",
+          "oklch(37.86% 0.1745 26.28)",
+          "oklch(49.29% 0.1745 26.28)",
+          "oklch(60.71% 0.1745 26.28)",
+          "oklch(72.14% 0.1745 26.28)",
+          "oklch(83.57% 0.1745 26.28)",
+          "oklch(95.00% 0.1745 26.28)"
+        ]
+      },
+      "secondary-bg": {
+        "role": "neutral",
+        "displayName": "secondary-bg",
+        "tonalRamp": [
+          "oklch(15.00% 0.0154 257.20)",
+          "oklch(26.43% 0.0154 257.20)",
+          "oklch(37.86% 0.0154 257.20)",
+          "oklch(49.29% 0.0154 257.20)",
+          "oklch(60.71% 0.0154 257.20)",
+          "oklch(72.14% 0.0154 257.20)",
+          "oklch(83.57% 0.0154 257.20)",
+          "oklch(95.00% 0.0154 257.20)"
+        ]
+      },
+      "secondary-text": {
+        "role": "neutral",
+        "displayName": "secondary-text",
+        "tonalRamp": [
+          "oklch(15.00% 0.1273 255.88)",
+          "oklch(26.43% 0.1273 255.88)",
+          "oklch(37.86% 0.1273 255.88)",
+          "oklch(49.29% 0.1273 255.88)",
+          "oklch(60.71% 0.1273 255.88)",
+          "oklch(72.14% 0.1273 255.88)",
+          "oklch(83.57% 0.1273 255.88)",
+          "oklch(95.00% 0.1273 255.88)"
+        ]
+      },
+      "danger-bg": {
+        "role": "neutral",
+        "displayName": "danger-bg",
+        "tonalRamp": [
+          "oklch(15.00% 0.0163 22.08)",
+          "oklch(26.43% 0.0163 22.08)",
+          "oklch(37.86% 0.0163 22.08)",
+          "oklch(49.29% 0.0163 22.08)",
+          "oklch(60.71% 0.0163 22.08)",
+          "oklch(72.14% 0.0163 22.08)",
+          "oklch(83.57% 0.0163 22.08)",
+          "oklch(95.00% 0.0163 22.08)"
+        ]
+      },
+      "danger-text": {
+        "role": "neutral",
+        "displayName": "danger-text",
+        "tonalRamp": [
+          "oklch(15.00% 0.1623 26.23)",
+          "oklch(26.43% 0.1623 26.23)",
+          "oklch(37.86% 0.1623 26.23)",
+          "oklch(49.29% 0.1623 26.23)",
+          "oklch(60.71% 0.1623 26.23)",
+          "oklch(72.14% 0.1623 26.23)",
+          "oklch(83.57% 0.1623 26.23)",
+          "oklch(95.00% 0.1623 26.23)"
+        ]
+      },
+      "logs-bg": {
+        "role": "neutral",
+        "displayName": "logs-bg",
+        "tonalRamp": [
+          "oklch(15.00% 0.0372 255.47)",
+          "oklch(26.43% 0.0372 255.47)",
+          "oklch(37.86% 0.0372 255.47)",
+          "oklch(49.29% 0.0372 255.47)",
+          "oklch(60.71% 0.0372 255.47)",
+          "oklch(72.14% 0.0372 255.47)",
+          "oklch(83.57% 0.0372 255.47)",
+          "oklch(95.00% 0.0372 255.47)"
+        ]
+      },
+      "logs-text": {
+        "role": "neutral",
+        "displayName": "logs-text",
+        "tonalRamp": [
+          "oklch(15.00% 0.0166 250.84)",
+          "oklch(26.43% 0.0166 250.84)",
+          "oklch(37.86% 0.0166 250.84)",
+          "oklch(49.29% 0.0166 250.84)",
+          "oklch(60.71% 0.0166 250.84)",
+          "oklch(72.14% 0.0166 250.84)",
+          "oklch(83.57% 0.0166 250.84)",
+          "oklch(95.00% 0.0166 250.84)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "任務標題",
+        "purpose": "緊湊的任務及監看頁標題。"
+      },
+      "body": {
+        "displayName": "介面文字",
+        "purpose": "系統字體與原生控制項。"
+      },
+      "log": {
+        "displayName": "執行紀錄",
+        "purpose": "等寬、保留換行的任務紀錄。"
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "button-press",
+        "value": "translateY(1px)",
+        "purpose": "按鈕按下回饋；prefers-reduced-motion 時取消。"
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "wide-overview",
+        "value": "1700px"
+      },
+      {
+        "name": "compact-desktop",
+        "value": "1100px"
+      },
+      {
+        "name": "mobile",
+        "value": "760px"
+      }
+    ],
+    "tonalRampNote": "色帶以已實作色值轉為 OKLCH 後合成八階亮度，僅供設計面板參考；未作為產品 CSS 色票。"
+  },
+  "components": [
+    {
+      "name": "主要按鈕",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "對應既有按鈕變體；snippet 僅展示樣式，不執行票務動作。",
+      "html": "<button type=\"button\" class=\"ds-button-primary\">開始接手</button>",
+      "css": ".ds-button-primary{min-height:36px;padding:6px 12px;border:1px solid transparent;border-radius:5px;font:600 14px/1.45 -apple-system,BlinkMacSystemFont,\"Segoe UI\",\"Microsoft JhengHei\",sans-serif;color:#fff;background:var(--accent,#075ec8);cursor:pointer}.ds-button-primary:hover:not(:disabled){background:#064ea6}.ds-button-primary:active:not(:disabled){transform:translateY(1px)}.ds-button-primary:disabled{opacity:.48;cursor:not-allowed}.ds-button-primary:focus-visible{outline:3px solid var(--accent,#075ec8);outline-offset:2px}@media(pointer:coarse){.ds-button-primary{min-height:44px}}@media(prefers-reduced-motion:reduce){.ds-button-primary:active:not(:disabled){transform:none}}"
+    },
+    {
+      "name": "次要按鈕",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "對應既有按鈕變體；snippet 僅展示樣式，不執行票務動作。",
+      "html": "<button type=\"button\" class=\"ds-button-secondary\">讀取場次</button>",
+      "css": ".ds-button-secondary{min-height:36px;padding:6px 12px;border:1px solid #c9d9ed;border-radius:5px;font:600 14px/1.45 -apple-system,BlinkMacSystemFont,\"Segoe UI\",\"Microsoft JhengHei\",sans-serif;color:#164f94;background:#eaf1fb;cursor:pointer}.ds-button-secondary:hover:not(:disabled){background:#dce9fa}.ds-button-secondary:active:not(:disabled){transform:translateY(1px)}.ds-button-secondary:disabled{opacity:.48;cursor:not-allowed}.ds-button-secondary:focus-visible{outline:3px solid var(--accent,#075ec8);outline-offset:2px}@media(pointer:coarse){.ds-button-secondary{min-height:44px}}@media(prefers-reduced-motion:reduce){.ds-button-secondary:active:not(:disabled){transform:none}}"
+    },
+    {
+      "name": "停止按鈕",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "對應既有按鈕變體；snippet 僅展示樣式，不執行票務動作。",
+      "html": "<button type=\"button\" class=\"ds-button-danger\">停止</button>",
+      "css": ".ds-button-danger{min-height:36px;padding:6px 12px;border:1px solid #e9c3bf;border-radius:5px;font:600 14px/1.45 -apple-system,BlinkMacSystemFont,\"Segoe UI\",\"Microsoft JhengHei\",sans-serif;color:#a12323;background:#fff0ef;cursor:pointer}.ds-button-danger:hover:not(:disabled){background:#faddd9}.ds-button-danger:active:not(:disabled){transform:translateY(1px)}.ds-button-danger:disabled{opacity:.48;cursor:not-allowed}.ds-button-danger:focus-visible{outline:3px solid var(--accent,#075ec8);outline-offset:2px}@media(pointer:coarse){.ds-button-danger{min-height:44px}}@media(prefers-reduced-motion:reduce){.ds-button-danger:active:not(:disabled){transform:none}}"
+    },
+    {
+      "name": "任務名稱欄位",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "原生文字輸入；保留標籤與可見焦點。",
+      "html": "<label class=\"ds-field\">活動名稱（通知用）<input class=\"ds-input\" type=\"text\" value=\"ShowTimes Takeover\"></label>",
+      "css": ".ds-field{display:block;font:600 12px/1.45 -apple-system,BlinkMacSystemFont,\"Segoe UI\",\"Microsoft JhengHei\",sans-serif;color:#38465a}.ds-input{display:block;margin-top:4px;width:100%;max-width:100%;min-height:36px;padding:6px 9px;color:var(--ink,#202936);background:var(--surface,#fff);border:1px solid #aeb8c6;border-radius:5px;caret-color:var(--accent,#075ec8);font:14px/1.45 -apple-system,BlinkMacSystemFont,\"Segoe UI\",\"Microsoft JhengHei\",sans-serif}.ds-input::placeholder{color:#616d7d;opacity:1}.ds-input:disabled,.ds-input[readonly]{background:#edf0f4;color:#586575}.ds-input:focus-visible{outline:3px solid var(--accent,#075ec8);outline-offset:2px}@media(pointer:coarse){.ds-input{min-height:44px}}"
+    },
+    {
+      "name": "檢視模式",
+      "kind": "nav",
+      "refersTo": "mode-switch",
+      "description": "靜態顯示專注搶票的選取狀態；實際切換由控制台管理。",
+      "html": "<div class=\"ds-view-switch\" role=\"group\" aria-label=\"控制台模式\"><button type=\"button\" aria-pressed=\"true\">專注搶票</button><button type=\"button\" aria-pressed=\"false\">多任務監看</button></div>",
+      "css": ".ds-view-switch{display:flex;padding:3px;gap:3px;background:#dce2ea;border-radius:7px;width:fit-content}.ds-view-switch button{min-height:32px;padding:5px 16px;border:1px solid transparent;border-radius:5px;background:transparent;color:#455268;font:600 14px/1.45 -apple-system,BlinkMacSystemFont,\"Segoe UI\",\"Microsoft JhengHei\",sans-serif;cursor:pointer}.ds-view-switch button[aria-pressed=\"true\"]{background:#fff;color:#064fa8}.ds-view-switch button:hover{background:#f6f8fb}.ds-view-switch button:active{transform:translateY(1px)}.ds-view-switch button:focus-visible{outline:3px solid var(--accent,#075ec8);outline-offset:2px}@media(pointer:coarse){.ds-view-switch button{min-height:44px}}@media(prefers-reduced-motion:reduce){.ds-view-switch button:active{transform:none}}"
+    },
+    {
+      "name": "目前任務",
+      "kind": "nav",
+      "refersTo": "job-item",
+      "description": "任務列中的目前項目；名稱、狀態及連線埠集中辨識。",
+      "html": "<div class=\"ds-job\"><a class=\"ds-job-link\" href=\"#current-job\" aria-current=\"page\">主要任務 · 目前</a><div class=\"ds-job-meta\">待命 · Chrome 9333 · 本機避讓 0 席</div></div>",
+      "css": ".ds-job{min-width:195px;padding:6px 10px;border:1px solid var(--accent,#075ec8);border-radius:6px;background:var(--surface,#fff);font:14px/1.45 -apple-system,BlinkMacSystemFont,\"Segoe UI\",\"Microsoft JhengHei\",sans-serif}.ds-job-link{display:block;min-height:24px;color:var(--accent,#075ec8);font-weight:650;text-decoration:none;white-space:nowrap}.ds-job-link:hover{text-decoration:underline}.ds-job-meta{font-size:12px;color:#505e70;font-variant-numeric:tabular-nums;white-space:nowrap}.ds-job-link:focus-visible{outline:3px solid var(--accent,#075ec8);outline-offset:2px}@media(pointer:coarse){.ds-job-link{min-height:36px}}"
+    },
+    {
+      "name": "設定面板",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "白色細框容器，用於設定或任務狀態。",
+      "html": "<section class=\"ds-panel\"><h2 class=\"ds-panel-title\">搶票設定</h2><p class=\"ds-panel-hint\">設定於下次開始套用；執行中鎖定。</p></section>",
+      "css": ".ds-panel{background:var(--surface,#fff);color:var(--ink,#202936);border:1px solid var(--line,#ccd3dd);border-radius:8px;padding:14px;font:14px/1.45 -apple-system,BlinkMacSystemFont,\"Segoe UI\",\"Microsoft JhengHei\",sans-serif}.ds-panel-title{margin:0;font-size:14px;line-height:1.4}.ds-panel-hint{color:var(--muted,#566273);font-size:12px;line-height:1.5;margin:5px 0 0}"
+    },
+    {
+      "name": "執行紀錄",
+      "kind": "custom",
+      "refersTo": "log",
+      "description": "取自多任務紀錄區；保留換行、捲動、焦點與垂直尺寸調整。",
+      "html": "<div class=\"ds-logs\" tabindex=\"0\" aria-label=\"任務執行紀錄\">[模擬] 場次：19:00；票數：2；自動中央\n[模擬] 正在等候可用座位\n[模擬] 尚無空位，依原設定重試</div>",
+      "css": ".ds-logs{overflow:auto;overscroll-behavior:contain;background:#162334;color:#e4edf7;padding:12px 14px;font:12px/1.65 \"Cascadia Code\",Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;height:245px;min-height:160px;max-height:480px;resize:vertical;scrollbar-color:#637185 #162334}.ds-logs:focus-visible{outline:3px solid var(--accent,#075ec8);outline-offset:2px}"
+    },
+    {
+      "name": "狀態讀取提示",
+      "kind": "custom",
+      "description": "讀取失敗仍保留最後狀態；提示不是任務停止狀態。",
+      "html": "<p class=\"ds-connection-notice\" role=\"status\">讀取失敗，保留最後狀態與紀錄；不代表任務已停止。將自動重試。</p>",
+      "css": ".ds-connection-notice{padding:8px 10px;color:#783805;background:#fff1d9;font:12px/1.45 -apple-system,BlinkMacSystemFont,\"Segoe UI\",\"Microsoft JhengHei\",sans-serif;margin:5px 0}"
+    }
+  ],
+  "narrative": {
+    "northStar": "高密度搶票工作台",
+    "overview": "本文件只適用於 ShowTimes 控制台，不延伸至同 repository 的其他影城機器人。依已確認的 Apple Design 方向，以系統字體、清楚層級、原生表單與直接回饋支援高密度搶票操作。\n\n白色設定面板置於藍灰工作底色，藍色標示目前選取與主要行動，墨色紀錄區承載持續更新內容。版面保持緊湊，深度由底色、邊界與內容分組建立。",
+    "keyCharacteristics": [
+      "緊湊的操作密度與清楚的任務識別。",
+      "原生欄位、可見鍵盤焦點與明確狀態文字。",
+      "平面分層，將深色留給執行紀錄。"
+    ],
+    "rules": [],
+    "dos": [
+      "Do 保留目前任務名稱、Chrome 連線埠及狀態文字的可掃讀性。",
+      "Do 讓藍色主要行動、紅色停止與綠色抵達確認頁各有固定語意。",
+      "Do 保留鍵盤焦點、觸控尺寸及減少動態效果設定。",
+      "Do 以明確文字表示最後已知狀態、讀取失敗與尚未付款。"
+    ],
+    "donts": [
+      "Don't 將其他影城控制台套用成本文件的既定範圍。",
+      "Don't 加入展示型大標題、裝飾卡片或無功能的動畫。",
+      "Don't 只靠顏色傳達任務狀態，或把確認訂單頁顯示成已付款。",
+      "Don't 讓切換檢視模式改變任務執行狀態。"
+    ]
+  }
+}
