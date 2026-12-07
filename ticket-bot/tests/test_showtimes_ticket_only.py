@@ -221,14 +221,23 @@ def test_set_quantity_refuses_when_identity_is_gone():
     assert result["results"][0]["reason"] == "row-mismatch"
 
 
-@pytest.mark.parametrize("labels", [
-    ["學生票"],
-    ["學生票", "特別場套票"],
-    ["敬老票", "愛心票"],
+@pytest.mark.parametrize("labels,expected", [
+    (["$1,600 連映場 本場次為特殊活動", "$800 愛心連映場 此票種須於開演前"], "0"),
+    (["$800 愛心連映場", "$1,600 連映場"], "1"),
+    (["學生票", "活動票"], "1"),
+    (["特別場套票", "學生票", "早場優惠票"], "2"),
+    (["學生票"], "0"),
+    (["特別場套票", "學生票"], "1"),
+    (["敬老票", "愛心票"], "0"),
 ])
-def test_full_ticket_never_substitutes_another_ticket_type(labels):
+def test_full_ticket_falls_back_to_event_ticket_then_first(labels, expected):
     rows = [{"rowId": str(i), "label": label, "quantity": 0} for i, label in enumerate(labels)]
-    assert ShowtimesTakeoverFlow._pick_ticket_row(rows, ticket_type="full") is None
+    assert ShowtimesTakeoverFlow._pick_ticket_row(rows, ticket_type="full")["rowId"] == expected
+
+
+def test_named_ticket_type_never_falls_back():
+    rows = [{"rowId": "0", "label": "全票", "quantity": 0}]
+    assert ShowtimesTakeoverFlow._pick_ticket_row(rows, ticket_type="鑰匙圈套票") is None
 
 
 @pytest.mark.parametrize("labels,expected", [
@@ -271,6 +280,7 @@ def _bot(ticket_count=2):
 async def test_no_matching_ticket_stops_and_warns_without_clicking(monkeypatch):
     from ticket_bot.showtimes_takeover import flow
     bot = _bot()
+    bot.config.showtimes.ticket_type = "鑰匙圈套票"  # named product: no fallback
     warnings = []
     bot._warning_callback = warnings.append
     rows = [{"rowId": "0", "identity": "學生票", "label": "學生票 - 0 +", "quantity": 0}]
@@ -468,6 +478,9 @@ async def test_concessions_waits_for_render_before_giving_up(monkeypatch, reason
     bot._warning_callback = warnings.append
 
     async def fake_evaluate(expr):
+        if expr == flow.DISMISS_SEAT_NOT_RESERVED_JS:
+            assert reason == "concession-dialog"  # only checked when a dialog blocks the page
+            return None                            # some other dialog: not the seat error
         assert expr == flow.SKIP_CONCESSIONS_JS
         return {"clicked": False, "reason": reason}
     monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
@@ -512,3 +525,85 @@ def test_identity_ignores_selected_badge():
     rows = _read_rows("addCard('✕ 2 $750 紐約天際線場套票 電影票 ✕ 1');")
     assert rows[0]["identity"] == "$750 紐約天際線場套票 電影票 ✕ 1"
     assert ShowtimesTakeoverFlow._row_identity({"identity": "✕ 1 $750 套票"}) == "$750 套票"
+
+
+@pytest.mark.asyncio
+async def test_url_fallback_rearms_after_leaving_verified_seat_page(monkeypatch):
+    from ticket_bot.showtimes_takeover import flow
+    monkeypatch.delenv("SHOWTIMES_SEAT_URL_FALLBACK")
+    bot = ShowtimesTakeoverFlow(AppConfig(), EventConfig(name="test", platform="showtimes", url="", ticket_count=1))
+    assert bot._seat_url_fallback_enabled
+    url = "https://www.showtimes.com.tw/ticketing/cart/selectTicketTypes/123"
+    context = {"heading":"電影", "session":"10/2819:00", "venue":"秀泰影城"}
+    bot._ticket_submission_url = url
+    bot._ticket_submission_context = dict(context)
+    async def evaluate(script):
+        if script == flow.READ_SEAT_MAP_JS:
+            return {"routeOk":True,"mapReady":True,"requiredFromPage":1}
+        if script == flow.READ_FALLBACK_CONTEXT_JS:
+            return dict(context)
+        return {"scheduled":True}
+    monkeypatch.setattr(bot.cdp,"evaluate",evaluate)
+    assert await bot._try_seat_url_fallback(url,"retry-ticket") is True
+    assert await bot._check_seat_url_arrival("select_seats") is False
+    assert bot._seat_url_verified and not bot._stop_requested
+    # Staying on / reloading the seat page must not re-arm.
+    assert bot._rearm_seat_url_fallback("select_seats") is False
+    assert bot._rearm_seat_url_fallback("select_ticket_types") is True
+    # A stale rejection without a fresh submission must not jump.
+    assert await bot._try_seat_url_fallback(url,"retry-ticket") is False
+    bot._ticket_submission_url = url
+    bot._ticket_submission_context = dict(context)
+    assert await bot._try_seat_url_fallback(url,"retry-ticket") is True
+
+
+def test_url_fallback_can_be_disabled(monkeypatch):
+    monkeypatch.setenv("SHOWTIMES_SEAT_URL_FALLBACK", "0")
+    bot = ShowtimesTakeoverFlow(AppConfig(), EventConfig(name="test", platform="showtimes", url="", ticket_count=1))
+    assert not bot._seat_url_fallback_enabled
+
+
+@pytest.mark.parametrize("position,expected", [(0, "0"), (1, "0"), (2, "1"), (3, "2"), (9, "0")])
+def test_fallback_position_picks_that_row_or_auto(position, expected):
+    labels = ["$1,600 連映場", "$800 愛心連映場", "連映場套票"]
+    rows = [{"rowId": str(i), "label": label, "quantity": 0} for i, label in enumerate(labels)]
+    picked = ShowtimesTakeoverFlow._pick_ticket_row(rows, ticket_type="full", fallback_position=position)
+    assert picked["rowId"] == expected
+
+
+def test_fallback_position_ignored_when_asked_type_exists():
+    rows = [{"rowId": "0", "label": "學生票", "quantity": 0}, {"rowId": "1", "label": "全票", "quantity": 0}]
+    assert ShowtimesTakeoverFlow._pick_ticket_row(rows, ticket_type="full", fallback_position=1)["rowId"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_seat_not_reserved_on_addon_page_goes_back_to_seats(monkeypatch):
+    from ticket_bot.showtimes_takeover import flow
+    bot = _bot(ticket_count=1)
+    bot._seat_attempted_keys = {"F-12"}
+    calls, reports = [], []
+    bot._status_callback = reports.append
+
+    async def evaluate(script):
+        calls.append(script)
+        if script == flow.DISMISS_SEAT_NOT_RESERVED_JS:
+            return {"dismissed": True, "message": "座位尚未保留成功，請重新選位"}
+        return {"scheduled": True}
+
+    async def no_wait(_):
+        pass
+    monkeypatch.setattr(bot.cdp, "evaluate", evaluate)
+    monkeypatch.setattr(flow.asyncio, "sleep", no_wait)
+    assert await bot._recover_seat_not_reserved() is True
+    assert calls == [flow.DISMISS_SEAT_NOT_RESERVED_JS, flow.RETURN_TO_SEATS_JS]
+    assert bot._seat_rejected_keys == {"F-12"} and not bot._stop_requested
+
+
+@pytest.mark.asyncio
+async def test_addon_page_without_that_dialog_is_left_alone(monkeypatch):
+    bot = _bot()
+
+    async def evaluate(_script):
+        return None
+    monkeypatch.setattr(bot.cdp, "evaluate", evaluate)
+    assert await bot._recover_seat_not_reserved() is False

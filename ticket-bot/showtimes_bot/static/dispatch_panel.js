@@ -11,7 +11,7 @@
     const $ = (id) => document.getElementById(id);
     const TICKET_TYPES = {full: "全票", student: "學生票", child: "兒童票", senior: "敬老票", love: "愛心票"};
     const SHOWTIME_HINT = "先登入並停在目標場次頁再按「抓場次」。開始前會重新核對，不會改搶其他場。";
-    const FIELDS = ["page_url_substring", "event_name", "seat_selection_mode", "seat_anchor", "skip_concessions", "sale_time"];
+    const FIELDS = ["page_url_substring", "event_name", "seat_selection_mode", "seat_anchor", "skip_concessions", "sale_time", "ticket_fallback_index"];
     const TIMING = {
       presale_far_retry_seconds: 1, presale_near_retry_seconds: 0.2, presale_rush_retry_seconds: 0.05,
       seat_release_retry_seconds: 0.2, seat_stale_refresh_seconds: 1, event_restore_retry_seconds: 2,
@@ -19,13 +19,15 @@
       cdp_recovery_delay_seconds: 1,
     };
     const DEFAULTS = {page_url_substring: "showtimes.com.tw/ticketing", event_name: "ShowTimes Takeover",
-      seat_selection_mode: "center_auto", seat_anchor: "", skip_concessions: true, sale_time: ""};
+      seat_selection_mode: "center_auto", seat_anchor: "", skip_concessions: true, sale_time: "", ticket_fallback_index: "0"};
     const formKey = (id) => `showtimes_job_${id}_form_v1`;
     const timingKey = (id) => `showtimes_job_${id}_timing_seconds_v1`;
 
     let jobId = "default";
     let ready = false;          // 這個任務的設定已經載入，可以存檔
     let ticketCount = "2";
+    let cases = [];             // 已存場次（所有秀泰任務共用，存在伺服器）
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
     // 秀泰自己的 API：主要任務在根路徑，其他任務在 /jobs/<id> 底下；任務清單類的路徑共用。
     function api(path, method, body) {
@@ -82,7 +84,9 @@
       }));
     }
     function applySettings(id) {
-      const saved = {...DEFAULTS, ...host.store.read(formKey(id))};
+      fillForm({...DEFAULTS, ...host.store.read(formKey(id))}, host.store.read(timingKey(id)));
+    }
+    function fillForm(saved, timing) {
       for (const key of FIELDS) {
         const el = $(`s_${key}`);
         if (el.type === "checkbox") el.checked = saved[key] !== false;
@@ -94,7 +98,6 @@
       const show = saved.showtime;
       if (show && show.option_id && show.value) setRememberedShowtime(String(show.value), String(show.option_id), String(show.text || show.value));
       else setRememberedShowtime("");
-      const timing = host.store.read(timingKey(id));
       for (const [key, fallback] of Object.entries(TIMING)) {
         const value = Number(timing[key]);
         $(`s_${key}`).value = Number.isFinite(value) && value > 0 ? value : fallback;
@@ -149,6 +152,7 @@
         page_url_substring: values.page_url_substring.trim(), event_name: values.event_name.trim(),
         selected_showtime_option_id: show.optionId, selected_showtime_value: show.value, showtime_keyword: show.value,
         ticket_count: Number(ticketCount || 2), ticket_type: values.ticket_type,
+        ticket_fallback_index: Number(values.ticket_fallback_index) || 0,
         seat_selection_mode: values.seat_selection_mode, seat_anchor: values.seat_anchor.trim(),
         skip_concessions: values.skip_concessions, sale_time: values.sale_time.trim(),
         ...readTiming(),
@@ -167,6 +171,69 @@
       await host.bot("start", "POST", startPayload());
       await host.started("已開始接手");
     }
+    // ---------- 已存場次 ----------
+    function renderCases(selectId = "") {
+      const select = $("s_saved_case");
+      select.replaceChildren(new Option(cases.length ? "選擇已存場次…" : "尚無已存場次", ""));
+      for (const item of cases) select.append(new Option(String(item.name || item.id), String(item.id)));
+      if (selectId) select.value = selectId;
+      renderCaseDetail();
+      host.render();
+    }
+    async function loadCases() {
+      try { const data = await host.send(new URL(`${API_ROOT}/api/cases`, location.origin), "GET"); cases = Array.isArray(data.cases) ? data.cases : []; renderCases(); }
+      catch (error) { host.toast(`讀不到已存場次：${error.message}`, true); }
+    }
+    const pickedCase = () => cases.find((entry) => entry.id === $("s_saved_case").value);
+    function renderCaseDetail() {
+      const item = pickedCase();
+      $("s-case-detail").textContent = item
+        ? `套用後 Chrome 會前往${item.movie_title ? `「${item.movie_title}」` : "這個場次"}的場次頁，並選好 ${item.showtime?.text || item.showtime?.value || "存下的時間"}。`
+        : "";
+    }
+    async function saveCase() {
+      const values = readSettings();
+      const show = selectedShowtime();
+      if (!show.value) throw new Error("請先抓場次並選好要搶的時間，再存成場次。");
+      const settings = {...values};
+      delete settings.showtime;
+      const data = await api("/api/cases", "POST", {
+        name: `${show.text || show.value} · ${ticketCount} 張${TICKET_TYPES[values.ticket_type] || ""}`,
+        debug_port: host.job()?.debug_port, page_url_substring: values.page_url_substring.trim(),
+        showtime: {option_id: show.optionId, value: show.value, text: show.text},
+        settings, timing: readTiming(),
+      });
+      cases = [data.case, ...cases.filter((item) => item.id !== data.case.id)];
+      renderCases(data.case.id);
+      host.toast(`已存成場次：${data.case.name}`);
+    }
+    async function applyCase() {
+      const item = pickedCase();
+      if (!item) throw new Error("請先選一個已存場次。");
+      const show = item.showtime || {};
+      fillForm({...DEFAULTS, ...readSettings(), ...(item.settings || {}),
+        showtime: show.option_id && show.value ? show : null}, {...readTiming(), ...(item.timing || {})});
+      scheduleSave();
+      if (!host.chromeOpen()) await host.launchChrome();
+      await api("/api/navigate", "POST", {url: item.page_url, debug_port: host.job()?.debug_port,
+        page_url_substring: $("s_page_url_substring").value.trim()});
+      $("s-showtime-hint").textContent = "已前往已存場次的場次頁，正在抓場次…";
+      await wait(2000);
+      await fetchShowtimes(true);
+      if (show.value && selectedShowtime().value !== show.value) {
+        throw new Error(`這一頁找不到存下的場次 ${show.text || show.value}，請手動選擇場次。`);
+      }
+      return item;
+    }
+    async function deleteCase() {
+      const item = pickedCase();
+      if (!item || !(await host.ask(item.name, {title: "刪除這個已存場次？", ok: "刪除", danger: true}))) return;
+      await host.send(new URL(`${API_ROOT}/api/cases/${encodeURIComponent(item.id)}`, location.origin), "DELETE");
+      cases = cases.filter((entry) => entry.id !== item.id);
+      renderCases();
+      host.toast("已刪除場次");
+    }
+
     async function clearReservations() {
       const result = await api(`/api/jobs/${encodeURIComponent(jobId)}/clear-reservations`, "POST");
       host.toast(result.message || "已清除舊的座位避讓。");
@@ -198,6 +265,12 @@
       });
       $("btn-s-fetch-showtimes").addEventListener("click", () => host.act(() => fetchShowtimes()));
       $("btn-s-clear-reservations").addEventListener("click", () => host.act(clearReservations));
+      $("s_saved_case").addEventListener("change", () => { renderCaseDetail(); host.render(); });
+      $("btn-s-case-save").addEventListener("click", () => host.act(saveCase));
+      $("btn-s-case-apply").addEventListener("click", () => host.act(async () => { const item = await applyCase(); host.toast(`已套用：${item.name}`); }));
+      $("btn-s-case-apply-start").addEventListener("click", () => host.act(async () => { await applyCase(); await start(); }));
+      $("btn-s-case-delete").addEventListener("click", () => host.act(deleteCase));
+      loadCases();
     }
 
     return {
@@ -235,6 +308,12 @@
         for (const id of ["s-settings", "s-settings-speed", "s-settings-advanced"]) $(id).disabled = state.locked;
         $("btn-s-fetch-showtimes").disabled = state.locked || !state.open;
         $("btn-s-clear-reservations").disabled = state.busy || !state.connected;
+        const hasCase = Boolean($("s_saved_case").value);
+        $("s_saved_case").disabled = state.locked;
+        $("btn-s-case-apply").disabled = state.locked || !hasCase;
+        $("btn-s-case-apply-start").disabled = state.locked || !hasCase;
+        $("btn-s-case-delete").disabled = state.busy || !hasCase;
+        $("btn-s-case-save").disabled = state.busy;
         const reserved = Number(state.job?.extras?.reservation_count) || 0;
         $("s-reservation-note").textContent = reserved ? `這個任務目前有 ${reserved} 席本機避讓紀錄。` : "同場多開時，任務之間會互相避開已保留的座位。";
       },

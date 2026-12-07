@@ -3,6 +3,12 @@
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _seat_url_fallback_off_by_default(monkeypatch):
+    """既有測試以「網址補救關閉」為前提；要測的案例自行 delenv 開啟。"""
+    monkeypatch.setenv("SHOWTIMES_SEAT_URL_FALLBACK", "0")
+
+
 @pytest.fixture()
 def httpx_mock(monkeypatch):
     """簡易 httpx mock — 攔截所有 httpx.AsyncClient 請求"""

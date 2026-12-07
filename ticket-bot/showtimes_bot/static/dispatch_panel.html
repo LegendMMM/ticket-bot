@@ -22,6 +22,19 @@
         <select id="s_ticket_type"></select>
       </div>
     </div>
+    <div class="field">
+      <label for="s_ticket_fallback_index">這一場沒有上面的票種時改選</label>
+      <select id="s_ticket_fallback_index">
+        <option value="0" selected>自動（活動票／連映場優先，否則第 1 種）</option>
+        <option value="1">頁面上第 1 種</option>
+        <option value="2">頁面上第 2 種</option>
+        <option value="3">頁面上第 3 種</option>
+        <option value="4">頁面上第 4 種</option>
+        <option value="5">頁面上第 5 種</option>
+        <option value="6">頁面上第 6 種</option>
+      </select>
+      <p class="hint">連映場、活動場常常沒有全票。順序是票種頁由上往下數；頁面沒那麼多種時改用自動。</p>
+    </div>
 
     <div class="field">
       <label for="s_seat_selection_mode">選位模式</label>
@@ -51,6 +64,20 @@
       <div class="field"><label for="s_ticket_next_retry_seconds">送出後等待（秒）</label><input id="s_ticket_next_retry_seconds" type="number" min="0.05" max="600" step="0.05"></div>
     </div>
   </fieldset>
+
+  <div class="cases">
+    <div class="panel-sub">已存場次 <span class="muted sm">存下目前的場次頁與設定，重試時一鍵套用</span></div>
+    <div class="inline">
+      <select id="s_saved_case"><option value="">尚無已存場次</option></select>
+      <button type="button" class="btn" id="btn-s-case-apply">套用</button>
+      <button type="button" class="btn" id="btn-s-case-apply-start">套用並開始</button>
+    </div>
+    <p class="hint" id="s-case-detail"></p>
+    <div class="inline wrap">
+      <button type="button" class="btn ghost sm" id="btn-s-case-save">＋ 存成場次</button>
+      <button type="button" class="btn ghost sm danger-text" id="btn-s-case-delete">刪除選取的場次</button>
+    </div>
+  </div>
 
   <details class="advanced" id="s-speed">
     <summary>重試秒數設定</summary>

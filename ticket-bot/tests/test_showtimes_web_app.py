@@ -972,3 +972,74 @@ def test_reset_clears_finished_run_and_refuses_while_running(tmp_path):
     status = client.get("/api/status").get_json()
     assert (status["status"], status["mode"], status["logs"]) == ("idle", "idle", [])
     assert status["discord_notification_sent"] is False
+
+
+EVENT_URL = "https://www.showtimes.com.tw/ticketing/selectEvents/12345/67"
+
+
+def test_saved_showtimes_round_trip(tmp_path, monkeypatch):
+    app = _make_app(tmp_path)
+    client = app.test_client()
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    monkeypatch.setattr(web_app, "_current_event_page",
+                        lambda _port, _filter: {"url": EVENT_URL, "title": "測試電影"})
+    assert client.get("/api/cases").get_json() == {"cases": []}
+
+    response = client.post("/api/cases", json={
+        "name": "19:00 · 1 張全票", "debug_port": 9333,
+        "showtime": {"option_id": "4862271", "value": "19:00", "text": "12/20 19:00"},
+        "settings": {"ticket_count": "1", "ticket_type": "full", "debug_port": 9999, "nested": {"x": 1}},
+        "timing": {"seat_stale_refresh_seconds": 0.5},
+    })
+    assert response.status_code == 201
+    case = response.get_json()["case"]
+    assert case["page_url"] == EVENT_URL and case["name"] == "測試電影 · 19:00 · 1 張全票"
+    assert case["showtime"] == {"option_id": "4862271", "value": "19:00", "text": "12/20 19:00"}
+    assert case["settings"] == {"ticket_count": "1", "ticket_type": "full"}
+    assert case["timing"] == {"seat_stale_refresh_seconds": 0.5}
+    assert [item["id"] for item in client.get("/api/cases").get_json()["cases"]] == [case["id"]]
+
+    assert client.delete(f"/api/cases/{case['id']}").status_code == 200
+    assert client.delete(f"/api/cases/{case['id']}").status_code == 404
+    assert client.get("/api/cases").get_json() == {"cases": []}
+
+
+def test_saved_showtime_needs_an_event_page(tmp_path, monkeypatch):
+    app = _make_app(tmp_path)
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    monkeypatch.setattr(web_app, "_current_event_page", lambda _port, _filter: {"url": "", "title": ""})
+    response = app.test_client().post("/api/cases", json={"showtime": {"value": "19:00"}})
+    assert response.status_code == 400
+    assert app.test_client().get("/api/cases").get_json() == {"cases": []}
+
+
+@pytest.mark.parametrize("url", [
+    "https://evil.example/ticketing/selectEvents/1/2",
+    "http://www.showtimes.com.tw/ticketing/selectEvents/1/2",
+    "https://www.showtimes.com.tw/ticketing/cart/confirmOrder",
+    "",
+])
+def test_navigate_only_accepts_showtimes_event_pages(tmp_path, monkeypatch, url):
+    app = _make_app(tmp_path)
+
+    async def forbidden(*_args):
+        pytest.fail("must not navigate")
+    monkeypatch.setattr(web_app, "_navigate_target", forbidden)
+    assert app.test_client().post("/api/navigate", json={"url": url}).status_code == 400
+
+
+def test_navigate_sends_chrome_to_the_saved_page(tmp_path, monkeypatch):
+    app = _make_app(tmp_path)
+    calls = []
+
+    async def navigate(cdp_url, page_filter, url):
+        calls.append((cdp_url, page_filter, url))
+    monkeypatch.setattr(web_app, "_navigate_target", navigate)
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    response = app.test_client().post("/api/navigate", json={"url": EVENT_URL, "debug_port": 9333})
+    assert response.status_code == 200
+    assert calls == [("http://127.0.0.1:9333", "showtimes.com.tw/ticketing", EVENT_URL)]
+
+    app.bot_state["running"] = True
+    assert app.test_client().post("/api/navigate", json={"url": EVENT_URL}).status_code == 409
+    app.bot_state["running"] = False

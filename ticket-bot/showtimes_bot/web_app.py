@@ -32,6 +32,8 @@ from ticket_bot.showtimes_takeover import ShowtimesTakeoverFlow, read_showtime_o
 from ticket_bot.notifications.discord import send_discord  # noqa: E402
 from ticket_bot.web.browser import lean_chrome_args  # noqa: E402
 from ticket_bot.showtimes_takeover.coordination import SeatCoordinator  # noqa: E402
+from ticket_bot.showtimes_takeover.flow import _validated_select_events_url  # noqa: E402
+from showtimes_bot.cases import store_for as _case_store_for  # noqa: E402
 from showtimes_bot.multi_jobs import MultiJobManager  # noqa: E402
 from showtimes_bot.runtime import (  # noqa: E402
     SHOWTIMES_TIMING_DEFAULTS,
@@ -284,6 +286,37 @@ def _discover_managed_target(debug_port: int, page_filter: str) -> str:
     if parsed.scheme != "ws" or parsed.hostname not in {"127.0.0.1", "localhost"} or parsed.port != debug_port:
         raise ValueError("無法確認這個秀泰分頁的 Chrome 連線。")
     return websocket
+
+
+def _current_event_page(debug_port: int, page_filter: str) -> dict[str, str]:
+    """The task's ShowTimes tab, when exactly one sits on a showtime (event) page."""
+    with httpx.Client(timeout=3.0, trust_env=False) as client:
+        response = client.get(f"http://127.0.0.1:{debug_port}/json/list")
+        response.raise_for_status()
+        targets = response.json()
+    pages = []
+    for target in targets if isinstance(targets, list) else []:
+        if not isinstance(target, dict) or target.get("type") != "page":
+            continue
+        url = _validated_select_events_url(target.get("url"))
+        if url and page_filter in url:
+            pages.append((url, str(target.get("title") or "")))
+    if len(pages) != 1:
+        return {"url": "", "title": ""}
+    url, title = pages[0]
+    title = re.sub(r"\s*[|｜\-–—]\s*秀泰.*$", "", title).strip()
+    return {"url": url, "title": "" if "秀泰" in title or title.lower().startswith("showtimes") else title[:120]}
+
+
+async def _navigate_target(cdp_url: str, page_filter: str, url: str) -> None:
+    from ticket_bot.browser.cdp_takeover import CDPTakeoverEngine
+
+    cdp = CDPTakeoverEngine(command_timeout=5.0)
+    await cdp.connect(cdp_url=cdp_url, page_url_substring=page_filter)
+    try:
+        await cdp._send("Page.navigate", {"url": url})  # noqa: SLF001
+    finally:
+        await cdp.close()
 
 
 def _managed_browser_owns_port(debug_port: int) -> bool:
@@ -711,6 +744,72 @@ def create_app(
             }
         )
 
+    # ---------- 已存場次（所有秀泰任務共用一份）----------
+    cases = _case_store_for(Path(config_path).resolve().parent / "data" / "saved_showtimes.json")
+
+    @app.route("/api/cases", methods=["GET", "POST"])
+    def api_cases():
+        try:
+            if request.method == "GET":
+                return jsonify({"cases": cases.list()})
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict):
+                return jsonify({"error": "請提供要儲存的場次。"}), 400
+            page_filter = str(data.get("page_url_substring") or "showtimes.com.tw/ticketing").strip()
+            page = {"url": "", "title": ""}
+            try:
+                debug_port = _resolve_debug_port(data)
+                if _is_local_port_open(debug_port):
+                    page = _current_event_page(debug_port, page_filter)
+            except (ValueError, AttributeError, httpx.HTTPError):
+                pass
+            # 搶票途中 Chrome 不在場次頁時，用這一輪已核對的原場次頁。
+            url = page["url"] or _validated_select_events_url(
+                getattr(app.bot_instance, "_target_event_url", ""))
+            try:
+                case = cases.save({**data, "page_url": url, "movie_title": page["title"] if page["url"] else ""})
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+            return jsonify({"case": case}), 201
+        except OSError:
+            return jsonify({"error": "無法讀寫已存場次"}), 500
+
+    @app.route("/api/cases/<case_id>", methods=["DELETE"])
+    def api_delete_case(case_id):
+        try:
+            if not cases.delete(case_id):
+                return jsonify({"error": "找不到這個已存場次"}), 404
+        except OSError:
+            return jsonify({"error": "無法讀寫已存場次"}), 500
+        return jsonify({"deleted": case_id})
+
+    @app.route("/api/navigate", methods=["POST"])
+    def api_navigate():
+        """Send this task's ShowTimes tab to a saved showtime page (never anywhere else)."""
+        data = request.get_json(silent=True) or {}
+        url = _validated_select_events_url(data.get("url")) if isinstance(data, dict) else ""
+        if not url:
+            return jsonify({"error": "只能前往秀泰的場次頁。"}), 400
+        if app.bot_state["running"]:
+            return jsonify({"error": "任務執行中，請先停止再切換場次頁"}), 409
+        try:
+            debug_port = _resolve_debug_port(data)
+        except (ValueError, AttributeError) as exc:
+            return jsonify({"error": str(exc)}), 400
+        page_filter = str(data.get("page_url_substring") or "showtimes.com.tw/ticketing").strip()
+        if not _is_local_port_open(debug_port):
+            return jsonify({"error": f"Chrome {debug_port} 沒有開啟"}), 409
+        try:
+            target_websocket = _managed_target(debug_port, page_filter)
+            asyncio.run(_navigate_target(
+                target_websocket or f"http://127.0.0.1:{debug_port}", page_filter, url))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except Exception as exc:
+            logger.warning("Failed to navigate ShowTimes Chrome on %s: %s", debug_port, exc)
+            return jsonify({"error": "Chrome 沒辦法前往場次頁，請確認它停在秀泰訂票頁面。"}), 409
+        return jsonify({"status": "navigated", "url": url})
+
     @app.route("/api/start", methods=["POST"])
     def api_start():
         if not app.start_lock.acquire(blocking=False):
@@ -835,6 +934,10 @@ def create_app(
                 timing_overrides=timing_overrides,
             )
             event.name = event_name
+            cfg.showtimes.ticket_fallback_index = min(20, max(0, as_int(
+                data.get("ticket_fallback_index", cfg.showtimes.ticket_fallback_index),
+                cfg.showtimes.ticket_fallback_index,
+            )))
         except Exception as exc:
             app.bot_state["status"] = "error"
             _add_log(f"[error] Runtime setup failed ({type(exc).__name__}).")

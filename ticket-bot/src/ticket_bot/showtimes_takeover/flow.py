@@ -70,10 +70,24 @@ READ_PAGE_STATE_JS = """
     if (/\\b\\d{1,2}:\\d{2}\\b/.test(text)) state = "select_events";
   }
 
+  // Login wall, wherever it shows up: a login URL, or a visible password box.
+  let authGate = /\\/(?:login|signin|sign-in)(?:[\\/?#]|$)/i.test(String(location.pathname || ""));
+  if (!authGate) {
+    for (const node of document.querySelectorAll("input[type='password']")) {
+      const rect = node.getBoundingClientRect();
+      const style = window.getComputedStyle(node);
+      if (rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden") {
+        authGate = true;
+        break;
+      }
+    }
+  }
+
   return {
     state,
     url,
     readyState,
+    authGate,
   };
 })()
 """
@@ -622,7 +636,19 @@ CLICK_SEAT_ERROR_DIALOG_JS = """
   const scopes = Array.from(document.querySelectorAll(
     ".swal2-popup,.swal2-container,.modal.show,[role='dialog'],[class*='dialog']"
   )).filter((node) => isVisible(node) && failure.test(textOf(node)));
+  // A dismissed dialog stays in the DOM while it animates out; it is not a new failure.
+  const closing = (node) => {
+    const holder = node.closest ? node.closest("[data-state]") : null;
+    const own = node.getAttribute("data-state") || (holder && holder.getAttribute("data-state"));
+    if (own) return own === "closed";
+    // A wrapper around the dialog: closing when what it holds is closing.
+    const inner = Array.from(node.querySelectorAll ? node.querySelectorAll("[data-state]") : [])
+      .map((child) => child.getAttribute("data-state"));
+    return inner.includes("closed") && !inner.includes("open");
+  };
+  if (scopes.length && scopes.every(closing)) return { dismissed: false, closing: true };
   for (const scope of scopes) {
+    if (closing(scope)) continue;
     const button = Array.from(scope.querySelectorAll("button,a,[role='button']")).find((node) => {
       const label = textOf(node);
       return isVisible(node)
@@ -632,8 +658,9 @@ CLICK_SEAT_ERROR_DIALOG_JS = """
     });
     if (!button) continue;
     const label = textOf(button);
+    const message = textOf(scope).slice(0, 80);
     button.click();
-    return { dismissed: true, label };
+    return { dismissed: true, label, message };
   }
   return null;
 })()
@@ -936,6 +963,37 @@ NAVIGATE_SEATS_AFTER_FAILURE_JS = r"""
 """
 
 
+# The site can move on to the add-on page and only then say the seat was not held.
+DISMISS_SEAT_NOT_RESERVED_JS = r"""
+(() => {
+  if (!/^\/ticketing\/cart\/selectConcessions\/?$/i.test(location.pathname)) return null;
+  const text = n => String(n?.innerText || n?.textContent || "").replace(/\s+/g, " ").trim();
+  const visible = n => {
+    const r = n.getBoundingClientRect(), s = getComputedStyle(n);
+    return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
+  };
+  const scope = [...document.querySelectorAll("[role='dialog'],[role='alertdialog'],.swal2-popup,.modal.show")]
+    .find(n => visible(n) && /座位尚未保留成功|請重新選位/.test(text(n)));
+  if (!scope) return null;
+  const button = [...scope.querySelectorAll("button")]
+    .find(n => visible(n) && !n.disabled && /^(關閉|確定|知道了|重新選位|OK|Close)$/i.test(text(n)));
+  if (!button) return {dismissed: false, message: text(scope).slice(0, 80)};
+  button.click();
+  return {dismissed: true, message: text(scope).slice(0, 80)};
+})()
+"""
+
+RETURN_TO_SEATS_JS = r"""
+(() => {
+  if (location.protocol !== 'https:' || !['showtimes.com.tw','www.showtimes.com.tw'].includes(location.hostname))
+    return {scheduled: false};
+  if (!/^\/ticketing\/cart\/selectConcessions\/?$/i.test(location.pathname)) return {scheduled: false};
+  queueMicrotask(() => location.assign('/ticketing/cart/selectSeats'));
+  return {scheduled: true};
+})()
+"""
+
+
 SKIP_CONCESSIONS_JS = r"""
 (() => {
   if (!/^\/ticketing\/cart\/selectConcessions\/?$/i.test(location.pathname))
@@ -946,8 +1004,10 @@ SKIP_CONCESSIONS_JS = r"""
     return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
   };
   const dialogs = ".swal2-popup,.modal.show,[role='dialog'],.ui-dialog,[class*='popup'],[class*='dialog']";
-  if ([...document.querySelectorAll(dialogs)].some(visible))
-    return {clicked: false, reason: "concession-dialog"};
+  const dialog = [...document.querySelectorAll(dialogs)].find(visible);
+  if (dialog)
+    return {clicked: false, reason: "concession-dialog",
+            detail: (text(dialog) || String(dialog.className || dialog.tagName)).slice(0, 120)};
   const buttons = [...document.querySelectorAll("button")].filter(visible);
   const plus = buttons.filter(n => /^(?:\+|add|增加|加入|加一)$/i.test(text(n))
     || n.querySelector("svg.lucide-plus,svg[data-lucide='plus'],[class~='lucide-plus']"));
@@ -1142,6 +1202,12 @@ _PACKAGE_TICKET_RE = re.compile(
 _TICKET_ROW_MISSING_GRACE_SECONDS = 2.0
 _BUNDLE_FALLBACK_SETTLE_SECONDS = 0.25
 _CONCESSIONS_SETTLE_SECONDS = 5.0
+# Do not repeat the login-wall Discord alert more often than this.
+_AUTH_GATE_ALERT_INTERVAL_SECONDS = 60.0
+_AUTH_GATE_STAGE_LABELS = {
+    "select_events": "場次頁", "select_ticket_types": "票種頁", "select_seats": "選位頁",
+    "select_concessions": "加購頁",
+}
 _SELECTED_BADGE_RE = re.compile(r"^[\u2715\u00d7xX]\s*\d+\s+")
 
 
@@ -1154,6 +1220,14 @@ def _ticket_keywords(ticket_type: str) -> list[str]:
         "love": ["愛心", "身障", "disabled", "love"],
     }
     return mapping.get(ticket_type.lower(), [ticket_type])
+
+
+# Special screenings (連映／特映／活動場) sell an event ticket instead of 全票.
+_EVENT_TICKET_KEYWORDS = ["活動", "連映", "聯映", "特映", "特別場", "影展", "應援", "馬拉松", "event", "special"]
+_DISCOUNT_TICKET_KEYWORDS = [
+    "學生", "優待", "兒童", "孩童", "敬老", "愛心", "身障",
+    "discount", "student", "child", "senior", "disabled",
+]
 
 
 def _ticket_exclude_keywords(ticket_type: str) -> list[str]:
@@ -1641,6 +1715,8 @@ class ShowtimesTakeoverFlow:
         self._seat_checkout_active = False
         self._seat_blacklist: set[str] = set()
         self._seat_attempted_keys: set[str] = set()
+        # Seats the site refused to hold after leaving the seat page; survives page changes.
+        self._seat_rejected_keys: set[str] = set()
         self._seat_next_inflight = False
         self._seat_next_started_at = 0.0
         self._seat_unavailable_reported = False
@@ -1648,6 +1724,8 @@ class ShowtimesTakeoverFlow:
         self._seat_map_loading_reported = False
         self._seat_anchor_fallback_reported = False
         self._auth_gate_reported = False
+        self._auth_gate_active = False
+        self._auth_gate_alerted_at = 0.0
         self._ticket_rows_missing_reported = False
         self._ticket_row_missing_since = 0.0
         self._bundle_fallback_reported = ""
@@ -1658,7 +1736,9 @@ class ShowtimesTakeoverFlow:
         self._ticket_next_started_at = 0.0
         self._ticket_popup_confirmed = False
         # Opt-in experiment only. The production checkout does not enable this.
-        self._seat_url_fallback_enabled = os.environ.get("SHOWTIMES_SEAT_URL_FALLBACK") == "1"
+        # Test branch: on by default so retries happen on the seat page; "0" disables.
+        self._seat_url_fallback_enabled = os.environ.get("SHOWTIMES_SEAT_URL_FALLBACK") != "0"
+        self._seat_url_verified = False
         self._ticket_submission_url = ""
         self._ticket_submission_context: dict[str, str] = {}
         self._seat_url_attempted: set[str] = set()
@@ -1842,6 +1922,27 @@ class ShowtimesTakeoverFlow:
             return "select_events"
         return js_state or "unknown"
 
+    async def _handle_auth_gate(self, info: dict[str, Any], state: str) -> bool:
+        """Login wall at any stage: alert on Discord once, then wait for the user."""
+        if not info.get("authGate"):
+            if self._auth_gate_active:
+                self._auth_gate_active = False
+                self._report("登入已完成，繼續搶票流程。")
+            return False
+        now = asyncio.get_running_loop().time()
+        if not self._auth_gate_active:
+            self._auth_gate_active = True
+            stage = _AUTH_GATE_STAGE_LABELS.get(state, "訂票流程外的頁面")
+            message = f"撞到秀泰登入頁（{stage}）。請到這個任務的 Chrome 完成登入，登入後會自動繼續。"
+            if (not self._auth_gate_alerted_at
+                    or now - self._auth_gate_alerted_at >= _AUTH_GATE_ALERT_INTERVAL_SECONDS):
+                self._auth_gate_alerted_at = now
+                self._warn(message)       # goes to Discord
+            else:
+                self._report(message)     # just alerted: log only
+        await asyncio.sleep(1.0)
+        return True
+
     async def _read_state(self) -> dict[str, Any]:
         payload = await self.cdp.evaluate(READ_PAGE_STATE_JS)
         if isinstance(payload, dict):
@@ -2005,19 +2106,9 @@ class ShowtimesTakeoverFlow:
             return -1
 
     @staticmethod
-    def _pick_ticket_row(rows: list[dict[str, Any]], ticket_type: str) -> dict[str, Any] | None:
-        """Return the single product row to buy for ``ticket_type`` or ``None``.
-
-        Standard types (full/student/...): a pure movie ticket of that type wins.
-        If the screening sells no pure movie ticket at all (special events that
-        only offer a ticket bundle), the first bundle is used instead.  Another
-        pure ticket type (e.g. student when full was asked) is never substituted.
-        A custom ``ticket_type`` (e.g. a bundle name) matches that product by name.
-        """
-        if not rows:
-            return None
-        key = ticket_type.strip().lower()
-        standard = key in _STANDARD_TICKET_TYPES
+    def _direct_ticket_row(rows: list[dict[str, Any]], ticket_type: str) -> dict[str, Any] | None:
+        """The row whose name matches ``ticket_type`` (a pure ticket for standard types)."""
+        standard = ticket_type.strip().lower() in _STANDARD_TICKET_TYPES
         include = _ticket_keywords(ticket_type)
         exclude = _ticket_exclude_keywords(ticket_type)
 
@@ -2031,20 +2122,57 @@ class ShowtimesTakeoverFlow:
             # Prefer names that start with the keyword ("全票 NT$330" over "早場全票").
             starts = any(identity.startswith(word.lower()) for word in include)
             candidates.append((0 if starts else 1, index, row))
-        if candidates:
-            candidates.sort(key=lambda item: (item[0], item[1]))
-            return candidates[0][2]
-        if not standard:
+        if not candidates:
             return None
-        # No pure ticket of this type.  Only fall back when the page has no pure
-        # movie ticket of any kind, i.e. every product is a bundle.
-        bundles = [
-            row for row in rows
-            if _PACKAGE_TICKET_RE.search(ShowtimesTakeoverFlow._row_identity(row))
+        candidates.sort(key=lambda item: (item[0], item[1]))
+        return candidates[0][2]
+
+    @staticmethod
+    def _fallback_ticket_row(rows: list[dict[str, Any]], position: int = 0) -> dict[str, Any] | None:
+        """No row of the asked type: the chosen position, else event ticket, else first.
+
+        ``position`` (1-based, top to bottom) is the user's explicit choice; when
+        it is 0 or the page has fewer products, the automatic order applies: a
+        non-discount event ticket (連映場／活動票), then the first plain
+        non-discount ticket, then the first non-bundle, then the first row.
+        """
+        named = [(ShowtimesTakeoverFlow._row_identity(row).lower(), row) for row in rows]
+        named = [(identity, row) for identity, row in named if identity]
+        if 1 <= position <= len(named):
+            return named[position - 1][1]
+        plain = [
+            (identity, row) for identity, row in named
+            if not _PACKAGE_TICKET_RE.search(identity)
         ]
-        if not bundles or len(bundles) != len(rows):
+        regular = [
+            (identity, row) for identity, row in plain
+            if not _contains_any(identity, _DISCOUNT_TICKET_KEYWORDS)
+        ]
+        event = [row for identity, row in regular if _contains_any(identity, _EVENT_TICKET_KEYWORDS)]
+        if event:
+            return event[0]
+        for group in (regular, plain, named):
+            if group:
+                return group[0][1]
+        return None
+
+    @staticmethod
+    def _pick_ticket_row(rows: list[dict[str, Any]], ticket_type: str,
+                         fallback_position: int = 0) -> dict[str, Any] | None:
+        """Return the single product row to buy for ``ticket_type`` or ``None``.
+
+        Standard types (full/student/...): a pure movie ticket of that type wins.
+        If the screening does not sell it (連映場、活動場、只賣套票), the event
+        ticket is used, otherwise the first product on the page.
+        A custom ``ticket_type`` (e.g. a bundle name) matches that product by name
+        and never falls back.
+        """
+        if not rows:
             return None
-        return bundles[0]
+        row = ShowtimesTakeoverFlow._direct_ticket_row(rows, ticket_type)
+        if row is not None or ticket_type.strip().lower() not in _STANDARD_TICKET_TYPES:
+            return row
+        return ShowtimesTakeoverFlow._fallback_ticket_row(rows, fallback_position)
 
     @staticmethod
     def _is_bundle_row(row: dict[str, Any]) -> bool:
@@ -2082,7 +2210,7 @@ class ShowtimesTakeoverFlow:
             return
         names = "、".join(self._row_identity(row)[:24] for row in rows[:6])
         self._warn(
-            f"找不到可購買的票種（{ticket_type}），不會改選其他票種，已停止。"
+            f"找不到可購買的票種（{ticket_type}），已停止。"
             f"頁面上的票種：{names}"
         )
         self.request_stop()
@@ -2093,15 +2221,19 @@ class ShowtimesTakeoverFlow:
             return False
 
         ticket_type = str(self.config.showtimes.ticket_type or "full").strip() or "full"
-        row = self._pick_ticket_row(rows, ticket_type=ticket_type)
+        try:
+            fallback_position = int(getattr(self.config.showtimes, "ticket_fallback_index", 0) or 0)
+        except (TypeError, ValueError):
+            fallback_position = 0
+        row = self._pick_ticket_row(rows, ticket_type=ticket_type, fallback_position=fallback_position)
         if not row:
             self._ticket_row_missing(ticket_type, rows)
             return False
         self._ticket_row_missing_since = 0.0
         target_identity = self._row_identity(row)
-        if ticket_type.lower() in _STANDARD_TICKET_TYPES and self._is_bundle_row(row):
-            # Bundle-only page: make sure it is not a half-rendered list where
-            # the plain ticket shows up a moment later.
+        if self._direct_ticket_row(rows, ticket_type) is None:
+            # Substitute product: make sure it is not a half-rendered list where
+            # the asked ticket shows up a moment later.
             signature = tuple(self._row_identity(item) for item in rows)
             now = asyncio.get_running_loop().time()
             if signature != self._bundle_only_signature:
@@ -2112,7 +2244,8 @@ class ShowtimesTakeoverFlow:
                 return False
             if self._bundle_fallback_reported != target_identity:
                 self._bundle_fallback_reported = target_identity
-                self._report(f"此場沒有純電影票，改選套票：{target_identity[:40]}")
+                kind = "套票" if self._is_bundle_row(row) else "票種"
+                self._report(f"此場沒有指定票種（{ticket_type}），改選{kind}：{target_identity[:40]}")
         else:
             self._bundle_only_signature = ()
         target_count = max(1, int(self.event.ticket_count or 2))
@@ -2300,6 +2433,17 @@ class ShowtimesTakeoverFlow:
         self._report("票種表單已送出且明確回報無位；本輪嘗試一次網址進選位。")
         return True
 
+    def _rearm_seat_url_fallback(self, state: str) -> bool:
+        """Kicked off a verified seat page: allow one more jump after a fresh rejection."""
+        if not self._seat_url_verified or state not in {"select_events", "select_ticket_types"}:
+            return False
+        self._seat_url_verified = False
+        self._seat_url_attempted.clear()
+        self._ticket_submission_url = ""
+        self._ticket_submission_context = {}
+        self._report("已離開選位頁；下次票種送出被拒後會再用網址回選位頁刷票。")
+        return True
+
     async def _check_seat_url_arrival(self, state: str) -> bool:
         """True means defer all regular actions until identity and quantity are proven."""
         if not self._seat_url_pending:
@@ -2315,12 +2459,31 @@ class ShowtimesTakeoverFlow:
                     self.request_stop()
                     return True
                 self._seat_url_pending = False
+                self._seat_url_verified = True
                 self._report("網址選位已核對電影、影城、日期時間及票數；開始選位頁流程。")
                 return False
         if elapsed >= 30:
             self._warn("網址選位頁逾時或被退回，仍無法核對；已停止，請手動確認後重新開始正常流程。")
             self.request_stop()
         await asyncio.sleep(self.timing.ticket_status_scan_seconds)
+        return True
+
+    async def _recover_seat_not_reserved(self) -> bool:
+        """Add-on page says the seat was not held: close it and go back to pick another."""
+        payload = await self.cdp.evaluate(DISMISS_SEAT_NOT_RESERVED_JS)
+        if not isinstance(payload, dict) or "dismissed" not in payload:
+            return False
+        if not payload.get("dismissed"):
+            self._warn("秀泰回報座位尚未保留成功，但找不到關閉按鈕；已停止，交由你檢查。")
+            self.request_stop()
+            return True
+        self._seat_rejected_keys.update(self._seat_attempted_keys)
+        self._concessions_wait_since = 0.0
+        self._concessions_next_inflight = False
+        self._report("秀泰回報「座位尚未保留成功，請重新選位」；已關閉，回選位頁改選其他座位。")
+        await asyncio.sleep(0.3)
+        await self.cdp.evaluate(RETURN_TO_SEATS_JS)  # no-op when the site already went back
+        await asyncio.sleep(self.timing.seat_release_retry_seconds)
         return True
 
     async def _click_popup_confirm(self) -> bool:
@@ -2368,6 +2531,8 @@ class ShowtimesTakeoverFlow:
             reason = payload.get("reason") if isinstance(payload, dict) else "unreadable"
             if reason == "route-changed":
                 return False
+            if reason == "concession-dialog" and await self._recover_seat_not_reserved():
+                return False
             if reason in {"concessions-not-empty", "ambiguous-skip"}:
                 self._warn(f"加購頁有已選餐點或略過按鈕不明（{reason}）；已停止，交由你檢查。")
                 self.request_stop()
@@ -2379,9 +2544,10 @@ class ShowtimesTakeoverFlow:
                 self._concessions_wait_since = now
                 self._report(f"Concessions page not ready yet ({reason}); re-checking.")
             elif now - self._concessions_wait_since >= _CONCESSIONS_SETTLE_SECONDS:
+                detail = str(payload.get("detail") or "") if isinstance(payload, dict) else ""
                 self._warn(
                     f"加購頁 {_CONCESSIONS_SETTLE_SECONDS:g} 秒內無法確認為零加購（{reason}）；"
-                    "已停止，交由你檢查。"
+                    "已停止，交由你檢查。" + (f"擋住的視窗：{detail}" if detail else "")
                 )
                 self.request_stop()
             return False
@@ -2494,13 +2660,24 @@ class ShowtimesTakeoverFlow:
                 self._seat_attempted_keys.clear()
                 self._seat_next_inflight = False
                 self._seat_next_started_at = 0.0
-                self._report("Seat lock failed; cleared the stale seats and will choose another block.")
+                reason = str(failure.get("message") or "").strip()
+                self._report(
+                    "Seat lock failed; cleared the stale seats and will choose another block."
+                    + (f" 秀泰訊息：{reason}" if reason else "")
+                )
                 return False
             if loop.time() - self._seat_next_started_at < 2.0:
                 return True
             self._seat_next_inflight = False
             self._seat_next_started_at = 0.0
             self._report("Seat lock is still on the seat page; retrying the guarded next action.")
+
+        # No cooldown and no waiting for the close animation: a dismissed dialog
+        # that is still fading out is ignored (never read as a new failure), so
+        # the next seat goes out right away. Only a still-open error is closed first.
+        stale = await self.cdp.evaluate(CLICK_SEAT_ERROR_DIALOG_JS)
+        if isinstance(stale, dict) and stale.get("dismissed"):
+            return False
 
         snapshot = await self.cdp.evaluate(READ_SEAT_MAP_JS)
         if not isinstance(snapshot, dict) or not snapshot.get("routeOk"):
@@ -2543,7 +2720,7 @@ class ShowtimesTakeoverFlow:
         if selected_count == target_count:
             return await self._continue_after_auto_seats(target_count)
 
-        blocked_keys = set(self._seat_blacklist)
+        blocked_keys = set(self._seat_blacklist) | self._seat_rejected_keys
         if self._seat_coordinator is not None:
             blocked_keys.update(self._seat_coordinator.blocked(
                 self._coordinated_event_key, self._seat_owner,
@@ -2587,6 +2764,10 @@ class ShowtimesTakeoverFlow:
             )
         if not plan:
             self._claim_seat_plan(seats, [])
+            if self._seat_rejected_keys:
+                # Every remaining seat was refused once already: start over.
+                self._seat_rejected_keys.clear()
+                return False
             now = loop.time()
             if not self._seat_unavailable_reported:
                 self._seat_unavailable_reported = True
@@ -2705,6 +2886,7 @@ class ShowtimesTakeoverFlow:
                 previous_state = self._last_state
                 self._last_state = state
                 self._report(f"State: {state}")
+                self._rearm_seat_url_fallback(state)
                 if state == "select_seats":
                     self._availability_seen.clear()
                     self._seat_checkout_active = True
@@ -2746,6 +2928,9 @@ class ShowtimesTakeoverFlow:
                     "continue manually."
                 )
                 return True
+
+            if await self._handle_auth_gate(info, state):
+                continue
 
             if await self._check_seat_url_arrival(state):
                 continue

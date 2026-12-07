@@ -506,6 +506,14 @@ async def test_lock_failure_retries_a_different_pair_and_replaces_local_claim():
     assert not page.selected
     assert failed_pair <= bot._seat_blacklist
     assert not bot._stop_requested
+    # The dismissed dialog is still fading out: the next seats go out right away.
+    original = page.evaluate
+
+    async def closing_dialog(expression):
+        if expression == flow_module.CLICK_SEAT_ERROR_DIALOG_JS:
+            return {"dismissed": False, "closing": True}
+        return await original(expression)
+    page.evaluate = closing_dialog
     assert not await bot._auto_select_seats()
     assert await bot._auto_select_seats()
     assert page.selected.isdisjoint(failed_pair)
@@ -624,3 +632,25 @@ async def test_exact_target_is_preserved_on_reconnection(monkeypatch):
     monkeypatch.setattr(bot, "_run_state_machine", state_machine)
     assert await bot.run()
     assert connections == [target_url, target_url]
+
+
+@pytest.mark.asyncio
+async def test_closing_error_dialog_is_not_a_new_lock_failure():
+    """The dismissed dialog animating out must not trigger another seat change."""
+    coordinator = SeatCoordinator()
+    bot = _make_bot(coordinator)
+    page = _SeatPage()
+    bot.cdp = page
+    assert not await bot._auto_select_seats()
+    assert await bot._auto_select_seats()          # lock sent, in flight
+    held = page.selected.copy()
+    original = page.evaluate
+
+    async def closing_dialog(expression):
+        if expression == flow_module.CLICK_SEAT_ERROR_DIALOG_JS:
+            return {"dismissed": False, "closing": True}
+        return await original(expression)
+    page.evaluate = closing_dialog
+    assert await bot._auto_select_seats()          # still waiting on the same lock
+    assert page.selected == held and page.next_count == 1
+    assert not bot._seat_blacklist
