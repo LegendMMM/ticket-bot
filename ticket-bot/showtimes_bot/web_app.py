@@ -190,7 +190,9 @@ def _is_local_port_open(port: int) -> bool:
 
 
 def _debug_user_data_dir(executable_path: str, debug_port: int = DEFAULT_DEBUG_PORT) -> Path:
-    browser = "edge" if "edge" in executable_path.lower() else "chrome"
+    # Only the file name decides: "msedge.exe" / "Microsoft Edge", never a folder name such as "Edgar".
+    name = re.split(r"[\\/]", executable_path)[-1].lower()
+    browser = "edge" if "edge" in name else "chrome"
     suffix = "" if debug_port == DEFAULT_DEBUG_PORT else f"-{debug_port}"
     return _app_data_dir() / "ticket-bot" / f"showtimes-{browser}-debug-profile{suffix}"
 

@@ -587,3 +587,11 @@ def test_mac_edge_gets_its_own_profile_under_app_data(monkeypatch, tmp_path):
     monkeypatch.setattr(web_app, "_app_data_dir", lambda: tmp_path)
     edge = "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
     assert web_app._debug_user_data_dir(edge) == tmp_path / "ticket-bot" / "showtimes-edge-debug-profile"
+
+
+def test_browser_kind_comes_from_the_file_name_not_the_folder(monkeypatch, tmp_path):
+    monkeypatch.setattr(web_app, "_app_data_dir", lambda: tmp_path)
+    chrome = r"C:\Users\Edgar\AppData\Local\Google\Chrome\Application\chrome.exe"
+    assert web_app._debug_user_data_dir(chrome).name == "showtimes-chrome-debug-profile"
+    assert web_app._debug_user_data_dir(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe").name == "showtimes-edge-debug-profile"
+    assert web_app._debug_user_data_dir("msedge.exe", 9334).name == "showtimes-edge-debug-profile-9334"
