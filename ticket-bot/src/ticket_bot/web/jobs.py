@@ -24,6 +24,14 @@ class Job:
     settings: SettingsStore
 
 
+def _tag(job: Job) -> None:
+    """讓任務的 controller 知道自己是哪個任務，提醒才接得到 Discord 上對的狀態卡。"""
+    try:
+        job.controller.job_ref = f"v:{job.id}"
+    except AttributeError:
+        pass
+
+
 class JobRegistry:
     def __init__(self, root: Path, default_controller, default_settings, factory, port_open):
         self.root = root
@@ -31,6 +39,7 @@ class JobRegistry:
         self.factory = factory
         self.port_open = port_open
         self.jobs = {"default": Job("default", "主要任務", 9222, default_controller, default_settings)}
+        _tag(self.jobs["default"])
         manifest = root / "jobs.json"
         if manifest.exists():
             for item in json.loads(manifest.read_text(encoding="utf-8")):
@@ -42,6 +51,7 @@ class JobRegistry:
                     raise ValueError("多任務設定格式不正確")
                 self.jobs[identity] = Job(identity, str(item["name"])[:60], port, factory(),
                                           SettingsStore(root / identity / "settings.json"))
+                _tag(self.jobs[identity])
 
     def get(self, identity: str) -> Job:
         with self.lock:
@@ -63,6 +73,7 @@ class JobRegistry:
                       self.factory(), SettingsStore(self.root / identity / "settings.json"))
             self._persist([*self.jobs.values(), job])
             self.jobs[identity] = job
+            _tag(job)
             return job
 
     def _persist(self, jobs) -> None:

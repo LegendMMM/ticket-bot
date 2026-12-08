@@ -67,6 +67,10 @@ class Controller:
         self.flow = None
         self.thread = None
         self.notifier = notifier or DiscordNotifier(config_path.with_name('miramar-discord.json'))
+        try:
+            self.notifier.job_ref = f'm:{job_id}'
+        except AttributeError:
+            pass
         self.discord_delivery = 'not_sent'
         self.discord_test_delivery = 'not_tested'
         self.notification_thread = None

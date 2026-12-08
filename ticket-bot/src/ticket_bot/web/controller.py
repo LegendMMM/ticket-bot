@@ -7,11 +7,18 @@ import threading
 import time
 from uuid import uuid4
 
+from ticket_bot.notifications import hub
 from ticket_bot.web.notifications import redact
 from ticket_bot.web.runtime import RuntimeSpec
 
 
 LOG_REPEAT_WINDOW = 3
+
+
+def _can_deliver(notifications) -> bool:
+    """有 Webhook，或 Discord 遙控 Bot 在線。"""
+    can = getattr(notifications, "can_deliver", None)
+    return bool(can) if can is not None else bool(getattr(notifications, "webhook", ""))
 
 
 class RunConflict(RuntimeError):
@@ -163,7 +170,7 @@ class RunController:
 
     async def _send_attention(self, spec: RuntimeSpec, status: str, details: str = "") -> bool:
         notify = getattr(self.notifications, "notify_attention", None)
-        if notify is None or not getattr(self.notifications, "enabled", True) or not self.notifications.webhook:
+        if notify is None or not getattr(self.notifications, "enabled", True) or not _can_deliver(self.notifications):
             self.add_log(f"Discord 通知未開啟，沒有送出提醒：{status}")
             return False
         try:
@@ -175,6 +182,8 @@ class RunController:
         return sent
 
     async def _execute(self, spec: RuntimeSpec) -> None:
+        # 這次流程送出的提醒都屬於這個任務（Discord 遙控 Bot 用來接到正確的狀態卡）。
+        hub.current_job.set(str(getattr(self, "job_ref", "") or ""))
         self.bot = self.bot_factory(spec)
         self.bot.set_status_callback(self.add_log)
         set_alert = getattr(self.bot, "set_alert_callback", None)
@@ -197,7 +206,7 @@ class RunController:
             self.state["blocked_reason"] = blocked_reason
         if not success and blocked_reason:
             notify_blocked = getattr(self.notifications, "notify_blocked", None)
-            if notify_blocked is not None and getattr(self.notifications, "enabled", True) and self.notifications.webhook:
+            if notify_blocked is not None and getattr(self.notifications, "enabled", True) and _can_deliver(self.notifications):
                 try:
                     sent = await notify_blocked(spec.event, reason=blocked_reason)
                     self.add_log("Discord block alert sent." if sent else "Discord block alert was rejected.")
@@ -207,7 +216,7 @@ class RunController:
         if success and not getattr(self.notifications, "enabled", True):
             with self.lock:
                 self.state["notification_status"] = "disabled"
-        elif success and self.notifications.webhook:
+        elif success and _can_deliver(self.notifications):
             with self.lock:
                 self.state["notification_status"] = "sending"
             try:

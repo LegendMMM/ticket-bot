@@ -28,6 +28,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from ticket_bot.showtimes_takeover import ShowtimesTakeoverFlow, read_showtime_options  # noqa: E402
+from ticket_bot.notifications import hub  # noqa: E402
 from ticket_bot.notifications.discord import send_discord  # noqa: E402
 from ticket_bot.web.browser import _app_data_dir, _detect_chrome_executable, lean_chrome_args  # noqa: E402, F401
 from ticket_bot.showtimes_takeover.coordination import SeatCoordinator  # noqa: E402
@@ -531,7 +532,7 @@ def create_app(
                 return
 
             active_webhook = str(app.bot_state["discord_webhook_url"] or "").strip()
-            if not active_webhook:
+            if not active_webhook and not hub.active():
                 app.bot_state["discord_notification_status"] = "not_configured"
                 _add_log(f"Discord {notification_kind} notification not configured.")
                 return
@@ -545,6 +546,7 @@ def create_app(
                     platform="showtimes",
                     mention_user_id=app.bot_state["discord_mention_user_id"],
                     details=app.bot_state["booking_details"],
+                    job=f"s:{_job_id}",
                 )
                 notified = (
                     loop.run_until_complete(delivery)
@@ -585,7 +587,7 @@ def create_app(
             if app.bot_state["status"] == "stopped":
                 return
             active_webhook = str(app.bot_state["discord_webhook_url"] or "").strip()
-        if not active_webhook:
+        if not active_webhook and not hub.active():
             _add_log("Discord warning notification not configured.")
             return
         try:
@@ -597,6 +599,7 @@ def create_app(
                 platform="showtimes",
                 mention_user_id=app.bot_state["discord_mention_user_id"],
                 details=app.bot_state["booking_details"],
+                job=f"s:{_job_id}",
             )
             _add_log(
                 "Discord warning notification sent."
@@ -673,6 +676,7 @@ def create_app(
                     status="Discord monitoring is ready",
                     platform="showtimes",
                     mention_user_id=app.bot_state["discord_mention_user_id"],
+                    test=True,
                 )
             )
         except Exception as exc:

@@ -40,6 +40,14 @@ macOS：在 Finder 雙擊 `start_cinema_app.command`。
   各影城特有的設定（威秀的已存案件與重置、秀泰的選位模式與座位避讓）只在該影城的 bot 顯示。
   美麗華的設定頁是照它提供的欄位自動畫出來的。自己派出的 bot 可以改名（威秀、美麗華）與收回（三家都可以），各家的主要任務不能。
 - Discord 設定所有 bot 共用（存一次、只送一則測試）。
+- **Discord 遙控（選用）**：在 Discord 頻道看到每個任務的即時狀態卡，按按鈕停止任務或把 Chrome 叫到前面。
+  1. 到 [Discord Developer Portal](https://discord.com/developers/applications) 建立應用程式 → Bot → 複製 Token。
+  2. OAuth2 → URL Generator 勾 `bot`，權限勾「檢視頻道、傳送訊息、嵌入連結、讀取訊息歷史」，用產生的網址把 Bot 邀進你的伺服器。
+  3. 在專案根目錄 `.env` 填 `DISCORD_BOT_TOKEN`、`DISCORD_REMOTE_CHANNEL_ID`（頻道右鍵 → 複製頻道 ID，要先開開發者模式），
+     `DISCORD_OWNER_ID` 可留空（沿用派遣板的「通知對象 ID」）。重開派遣板即可。
+  - 每個任務一張卡片，原地更新、不會 ping；接手、被擋、需要處理的提醒會回覆在該任務的卡片底下並 ping 你。
+  - 「靜音警告」：這個任務只有接手、被擋、結束才 ping。只有擁有者能按按鈕；停止會先問一次。Discord 上不能開始任務、送出訂單或付款。
+  - Bot 在線時提醒改由它送；離線或沒設定時照舊走 Webhook。派遣板關掉後 Bot 也會下線。
 
 其他說明：
 
