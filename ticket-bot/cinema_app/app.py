@@ -417,7 +417,7 @@ def main(argv: list[str] | None = None) -> int:
         threading.Thread(target=calm_loop, args=(app.extensions["cinema_calm_ports"],), daemon=True).start()
     if args.window:
         threading.Thread(target=_exit_when_unused, args=(app, server), daemon=True).start()
-    else:
+    elif sys.stdout.isatty():  # background runs (start_cinema_app.command) write to a log instead
         print("關掉這個視窗或按 Ctrl+C 會停止所有執行中的 bot。\n")
     if not args.no_browser:
         threading.Timer(0.8, open_window, args=(url,), kwargs={"as_app": not args.browser_tab}).start()

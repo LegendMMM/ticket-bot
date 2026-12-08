@@ -36,5 +36,27 @@ if [ -n "$OLD_PIDS" ]; then
   done
 fi
 
-echo "Cinema dispatch board: http://127.0.0.1:5100  (Ctrl+C to stop)"
-exec .venv/bin/python -m cinema_app.app "$@"
+# Run in the background so this Terminal window can be closed; stop it with stop_cinema_app.command.
+mkdir -p logs
+LOG="logs/cinema_app.log"
+echo "===== $(date '+%Y-%m-%d %H:%M:%S') start =====" >> "$LOG"
+PYTHONUNBUFFERED=1 nohup .venv/bin/python -m cinema_app.app "$@" < /dev/null >> "$LOG" 2>&1 &
+APP_PID=$!
+disown "$APP_PID" 2>/dev/null || true
+
+for _ in $(seq 1 150); do
+  lsof -ti tcp:5100 -sTCP:LISTEN >/dev/null 2>&1 && break
+  if ! kill -0 "$APP_PID" 2>/dev/null; then break; fi
+  sleep 0.1
+done
+
+if lsof -ti tcp:5100 -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "派遣板已在背景執行：http://127.0.0.1:5100"
+  echo "紀錄：$(pwd)/$LOG"
+  echo "要停止請雙擊 stop_cinema_app.command。這個視窗可以直接關掉。"
+else
+  echo "[錯誤] 派遣板沒有啟動成功，最後幾行紀錄："
+  tail -n 20 "$LOG"
+  read -r -p "按 Enter 關閉…" _ || true
+  exit 1
+fi

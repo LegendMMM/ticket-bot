@@ -23,7 +23,8 @@ VieShow 的圖形介面說明請看 [README_VIESHOW.md](./README_VIESHOW.md)。
 ## 影城搶票（派遣板：威秀＋秀泰＋美麗華）
 
 雙擊 `cinema_app\start_cinema_app.bat`，開啟 http://127.0.0.1:5100 。
-macOS：在 Finder 雙擊 `start_cinema_app.command`（已經開著就會重啟；有任務在跑時不會動它）。
+macOS：在 Finder 雙擊 `start_cinema_app.command`，派遣板會在背景執行，終端視窗可以直接關掉（已經開著就會重啟；有任務在跑時不會動它）。
+要停止就雙擊 `stop_cinema_app.command`；紀錄寫在 `logs/cinema_app.log`。
 
 桌面 App：執行一次 `.venv\Scripts\python.exe -m cinema_app.app --install-shortcut`，桌面會多一個「影城搶票」捷徑
 （沒有黑色視窗；關掉視窗且沒有 bot 在跑時程式自動結束，紀錄寫在 `logs\cinema_app.log`）。
