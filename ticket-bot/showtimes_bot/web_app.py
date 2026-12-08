@@ -32,7 +32,7 @@ from ticket_bot.showtimes_takeover import ShowtimesTakeoverFlow, read_showtime_o
 from ticket_bot.notifications.discord import send_discord  # noqa: E402
 from ticket_bot.web.browser import lean_chrome_args  # noqa: E402
 from ticket_bot.showtimes_takeover.coordination import SeatCoordinator  # noqa: E402
-from ticket_bot.showtimes_takeover.flow import _validated_select_events_url  # noqa: E402
+from ticket_bot.showtimes_takeover.flow import _validated_select_events_url, read_event_page_info  # noqa: E402
 from showtimes_bot.cases import store_for as _case_store_for  # noqa: E402
 from showtimes_bot.multi_jobs import MultiJobManager  # noqa: E402
 from showtimes_bot.runtime import (  # noqa: E402
@@ -308,6 +308,17 @@ def _current_event_page(debug_port: int, page_filter: str) -> dict[str, str]:
     return {"url": url, "title": "" if "秀泰" in title or title.lower().startswith("showtimes") else title[:120]}
 
 
+def _event_page_info(debug_port: int, page_filter: str, target: str = "") -> dict[str, str]:
+    """電影名稱與影城（場次頁上的標題）；讀不到就回空字串，不影響存場次。"""
+    try:
+        return asyncio.run(read_event_page_info(
+            cdp_url=target or f"http://127.0.0.1:{debug_port}",
+            page_url_substring=page_filter,
+        ))
+    except Exception:  # noqa: BLE001 - 名稱只是輔助資訊
+        return {"movie": "", "venue": ""}
+
+
 async def _navigate_target(cdp_url: str, page_filter: str, url: str) -> None:
     from ticket_bot.browser.cdp_takeover import CDPTakeoverEngine
 
@@ -488,7 +499,7 @@ def create_app(
     def _add_log(message: str) -> None:
         timestamp = time.strftime("%H:%M:%S")
         app.bot_state["logs"].append(
-            f"[{timestamp}] [{_job_name}] {_redact_discord_webhooks(message)}"
+            f"[{timestamp}] [{app.config['SHOWTIMES_JOB_NAME']}] {_redact_discord_webhooks(message)}"
         )
 
     app.log_local_notice = _add_log
@@ -601,7 +612,7 @@ def create_app(
     @app.route("/")
     def index():
         return render_template(
-            "index.html", job_id=_job_id, job_name=_job_name,
+            "index.html", job_id=_job_id, job_name=app.config["SHOWTIMES_JOB_NAME"],
             debug_port=app.config["SHOWTIMES_DEBUG_PORT"],
             api_prefix="" if is_root else f"/jobs/{_job_id}",
         )
@@ -757,17 +768,23 @@ def create_app(
                 return jsonify({"error": "請提供要儲存的場次。"}), 400
             page_filter = str(data.get("page_url_substring") or "showtimes.com.tw/ticketing").strip()
             page = {"url": "", "title": ""}
+            info = {"movie": "", "venue": ""}
             try:
                 debug_port = _resolve_debug_port(data)
                 if _is_local_port_open(debug_port):
                     page = _current_event_page(debug_port, page_filter)
+                    if page["url"]:
+                        info = _event_page_info(debug_port, page_filter, _managed_target(debug_port, page_filter))
             except (ValueError, AttributeError, httpx.HTTPError):
                 pass
             # 搶票途中 Chrome 不在場次頁時，用這一輪已核對的原場次頁。
             url = page["url"] or _validated_select_events_url(
                 getattr(app.bot_instance, "_target_event_url", ""))
             try:
-                case = cases.save({**data, "page_url": url, "movie_title": page["title"] if page["url"] else ""})
+                case = cases.save({
+                    **data, "page_url": url, "venue": info.get("venue", ""),
+                    "movie_title": (info.get("movie") or page["title"]) if page["url"] else "",
+                })
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
             return jsonify({"case": case}), 201
@@ -829,7 +846,7 @@ def create_app(
         data = request_payload if isinstance(request_payload, dict) else {}
         requested_event_name = str(data.get("event_name") or "ShowTimes Takeover").strip()
         app.bot_state["logs"].clear()
-        app.bot_state["booking_details"] = f"任務：{_job_name}（{_job_id}）"
+        app.bot_state["booking_details"] = f"任務：{app.config['SHOWTIMES_JOB_NAME']}（{_job_id}）"
         app.bot_state["mode"] = "takeover"
         app.bot_state["discord_notification_status"] = "pending"
         app.bot_state["discord_notification_sent"] = False
@@ -938,6 +955,7 @@ def create_app(
                 data.get("ticket_fallback_index", cfg.showtimes.ticket_fallback_index),
                 cfg.showtimes.ticket_fallback_index,
             )))
+            cfg.showtimes.seat_url_fallback = as_bool(data.get("seat_url_fallback", False), False)
         except Exception as exc:
             app.bot_state["status"] = "error"
             _add_log(f"[error] Runtime setup failed ({type(exc).__name__}).")
@@ -1056,7 +1074,7 @@ def create_app(
             )
         _add_log(f"Ticket type/count: {cfg.showtimes.ticket_type} x {event.ticket_count}")
         app.bot_state["booking_details"] = (
-            f"任務：{_job_name}（{_job_id}）\n"
+            f"任務：{app.config['SHOWTIMES_JOB_NAME']}（{_job_id}）\n"
             f"活動：{event.name}\n場次：{cfg.showtimes.showtime_keyword or event.date_keyword or '未讀取'}"
             f"\n需求票種／張數：{cfg.showtimes.ticket_type} × {event.ticket_count}"
             f"\n選位模式：{cfg.showtimes.seat_selection_mode}"
@@ -1065,6 +1083,7 @@ def create_app(
         if cfg.showtimes.seat_selection_mode == "center_anchor":
             _add_log(f"Seat anchor: {cfg.showtimes.seat_anchor}")
         _add_log(f"Skip concessions: {cfg.showtimes.skip_concessions}")
+        _add_log(f"Seat URL jump: {cfg.showtimes.seat_url_fallback}")
         _add_log(
             "Timing seconds: "
             f"presale={cfg.showtimes.presale_far_retry_seconds:g}/"

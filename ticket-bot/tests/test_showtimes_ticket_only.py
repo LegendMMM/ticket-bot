@@ -530,7 +530,7 @@ def test_identity_ignores_selected_badge():
 @pytest.mark.asyncio
 async def test_url_fallback_rearms_after_leaving_verified_seat_page(monkeypatch):
     from ticket_bot.showtimes_takeover import flow
-    monkeypatch.delenv("SHOWTIMES_SEAT_URL_FALLBACK")
+    monkeypatch.setenv("SHOWTIMES_SEAT_URL_FALLBACK", "1")
     bot = ShowtimesTakeoverFlow(AppConfig(), EventConfig(name="test", platform="showtimes", url="", ticket_count=1))
     assert bot._seat_url_fallback_enabled
     url = "https://www.showtimes.com.tw/ticketing/cart/selectTicketTypes/123"
@@ -557,8 +557,8 @@ async def test_url_fallback_rearms_after_leaving_verified_seat_page(monkeypatch)
     assert await bot._try_seat_url_fallback(url,"retry-ticket") is True
 
 
-def test_url_fallback_can_be_disabled(monkeypatch):
-    monkeypatch.setenv("SHOWTIMES_SEAT_URL_FALLBACK", "0")
+def test_url_fallback_is_off_by_default(monkeypatch):
+    monkeypatch.delenv("SHOWTIMES_SEAT_URL_FALLBACK")
     bot = ShowtimesTakeoverFlow(AppConfig(), EventConfig(name="test", platform="showtimes", url="", ticket_count=1))
     assert not bot._seat_url_fallback_enabled
 
@@ -607,3 +607,13 @@ async def test_addon_page_without_that_dialog_is_left_alone(monkeypatch):
         return None
     monkeypatch.setattr(bot.cdp, "evaluate", evaluate)
     assert await bot._recover_seat_not_reserved() is False
+
+
+def test_url_fallback_follows_panel_switch(monkeypatch):
+    monkeypatch.delenv("SHOWTIMES_SEAT_URL_FALLBACK")
+    event = EventConfig(name="test", platform="showtimes", url="", ticket_count=1)
+    assert AppConfig().showtimes.seat_url_fallback is False
+    cfg = AppConfig()
+    cfg.showtimes.seat_url_fallback = True
+    assert ShowtimesTakeoverFlow(cfg, event)._seat_url_fallback_enabled
+    assert not ShowtimesTakeoverFlow(AppConfig(), event)._seat_url_fallback_enabled

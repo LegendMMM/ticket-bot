@@ -86,7 +86,13 @@ def test_jobs_can_be_added_and_only_removed_or_renamed_where_the_bot_says_so(bot
     assert listed[created["id"]]["debug_port"] == created["debug_port"] != listed["default"]["debug_port"]
     assert listed[created["id"]]["removable"] is ("delete" in capabilities)
     assert listed[created["id"]]["renamable"] is ("rename" in capabilities)
-    assert not listed["default"]["removable"] and not listed["default"]["renamable"]
+    assert not listed["default"]["removable"]
+    if listed["default"]["renamable"]:           # 有些 BOT 連預設任務都能改名；說能改就真的要能改
+        bot.rename_job("default", "主力")
+        assert {job["id"]: job["name"] for job in bot.jobs()}["default"] == "主力"
+    else:
+        with pytest.raises(BotError):
+            bot.rename_job("default", "主力")
 
     if "rename" in capabilities:
         bot.rename_job(created["id"], "改名")

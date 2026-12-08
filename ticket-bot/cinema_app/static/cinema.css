@@ -36,6 +36,13 @@ body[data-view="board"] #detail, body[data-view="detail"] #board { display: none
 .group-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
 .group-head h2 { font-size: 16px; }
 .group-head .btn { margin-left: auto; }
+.group-head .fold-all:not([hidden]) + .btn { margin-left: 0; }
+.folded { margin-top: 10px; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 12px; }
+.folded summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.folded-rows { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.folded-row { display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.folded-name { background: none; border: 0; color: var(--text); cursor: pointer; padding: 2px 0; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folded-name:hover { color: var(--accent); }
 .bot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; }
 .bot-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; cursor: pointer; min-width: 0;
             display: flex; flex-direction: column; gap: 4px; }
@@ -58,3 +65,4 @@ body[data-view="board"] #detail, body[data-view="detail"] #board { display: none
 .back-link:hover { color: var(--text); }
 .back-btn { font-size: 18px; }
 @media (max-width: 860px) { .board, .notices { padding-left: 14px; padding-right: 14px; } .board-head { margin: 0 -14px 8px; padding: 6px 14px; } .back-link { padding: 10px 16px 4px; } }
+.cases + fieldset.form { margin-top: 16px; }

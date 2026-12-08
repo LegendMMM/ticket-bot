@@ -2,6 +2,20 @@
      data-slot="main" 放進「搶票設定」，data-slot="advanced" 放進「進階設定」。
      id 一律用 s_／s- 開頭，避免和其他影城的畫面撞名。 -->
 <div data-slot="main">
+  <div class="cases">
+    <div class="panel-sub">已存場次 <span class="muted sm">存下目前的場次頁與設定，重試時一鍵套用</span></div>
+    <div class="inline">
+      <select id="s_saved_case"><option value="">尚無已存場次</option></select>
+      <button type="button" class="btn" id="btn-s-case-apply">套用</button>
+      <button type="button" class="btn" id="btn-s-case-apply-start">套用並開始</button>
+    </div>
+    <p class="hint" id="s-case-detail"></p>
+    <div class="inline wrap">
+      <button type="button" class="btn ghost sm" id="btn-s-case-save">＋ 存成場次</button>
+      <button type="button" class="btn ghost sm danger-text" id="btn-s-case-delete">刪除選取的場次</button>
+    </div>
+  </div>
+
   <fieldset id="s-settings" class="form">
     <div class="field">
       <label for="s_showtime">場次</label>
@@ -55,6 +69,10 @@
       <label class="switch"><input type="checkbox" id="s_skip_concessions" checked><span class="track"></span>自動略過加購頁</label>
     </div>
     <div class="field">
+      <label class="switch"><input type="checkbox" id="s_seat_url_fallback"><span class="track"></span>票種頁送出被拒時，直接跳到選位頁</label>
+      <p class="hint">預設關閉：留在票種頁重試。開啟後改用網址跳到選位頁，並在那裡重試。</p>
+    </div>
+    <div class="field">
       <label for="s_sale_time">開賣時間（台灣時間，可留空）</label>
       <input id="s_sale_time" type="datetime-local" step="1">
       <p class="hint">留空時依秀泰的未開賣提示持續重試；填寫只用來調整重試速度，不會只點一次。</p>
@@ -64,20 +82,6 @@
       <div class="field"><label for="s_ticket_next_retry_seconds">送出後等待（秒）</label><input id="s_ticket_next_retry_seconds" type="number" min="0.05" max="600" step="0.05"></div>
     </div>
   </fieldset>
-
-  <div class="cases">
-    <div class="panel-sub">已存場次 <span class="muted sm">存下目前的場次頁與設定，重試時一鍵套用</span></div>
-    <div class="inline">
-      <select id="s_saved_case"><option value="">尚無已存場次</option></select>
-      <button type="button" class="btn" id="btn-s-case-apply">套用</button>
-      <button type="button" class="btn" id="btn-s-case-apply-start">套用並開始</button>
-    </div>
-    <p class="hint" id="s-case-detail"></p>
-    <div class="inline wrap">
-      <button type="button" class="btn ghost sm" id="btn-s-case-save">＋ 存成場次</button>
-      <button type="button" class="btn ghost sm danger-text" id="btn-s-case-delete">刪除選取的場次</button>
-    </div>
-  </div>
 
   <details class="advanced" id="s-speed">
     <summary>重試秒數設定</summary>

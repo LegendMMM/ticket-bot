@@ -1043,3 +1043,40 @@ def test_navigate_sends_chrome_to_the_saved_page(tmp_path, monkeypatch):
     app.bot_state["running"] = True
     assert app.test_client().post("/api/navigate", json={"url": EVENT_URL}).status_code == 409
     app.bot_state["running"] = False
+
+
+def test_saved_showtime_name_is_movie_venue_time_tickets(tmp_path, monkeypatch):
+    app = _make_app(tmp_path)
+    url = "https://www.showtimes.com.tw/ticketing/selectEvents/2/13227?date=2026-12-12"
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: True)
+    monkeypatch.setattr(web_app, "_current_event_page", lambda _port, _filter: {"url": url, "title": ""})
+    monkeypatch.setattr(web_app, "_event_page_info",
+                        lambda *_args: {"movie": "樂園追放 1+2連映場", "venue": "台北欣欣秀泰影城"})
+    case = app.test_client().post("/api/cases", json={
+        "tickets": "2 張全票", "showtime": {"option_id": "0", "value": "18:00", "text": "18:00"},
+    }).get_json()["case"]
+    assert case["name"] == "樂園追放 1+2連映場 · 台北欣欣 · 12/12 18:00 · 2 張全票"
+    assert case["movie_title"] == "樂園追放 1+2連映場" and case["venue"] == "台北欣欣秀泰影城"
+
+    # 讀不到電影與影城時，名稱仍有時間與張數
+    monkeypatch.setattr(web_app, "_event_page_info", lambda *_args: {"movie": "", "venue": ""})
+    case = app.test_client().post("/api/cases", json={
+        "tickets": "1 張全票", "showtime": {"option_id": "0", "value": "18:00", "text": "18:00"},
+    }).get_json()["case"]
+    assert case["name"] == "12/12 18:00 · 1 張全票"
+
+
+def test_showtimes_jobs_can_be_renamed_and_names_survive_restart(tmp_path):
+    app = _make_app(tmp_path)
+    manager = app.job_manager
+    job = app.test_client().post("/api/jobs", json={"name": "二號"}).get_json()["job"]
+    assert manager.rename(job["id"], " 欣欣 18:00 ")["name"] == "欣欣 18:00"
+    assert manager.rename("default", "主力")["name"] == "主力"
+    with pytest.raises(ValueError):
+        manager.rename("default", "  ")
+    with pytest.raises(KeyError):
+        manager.rename("nope", "x")
+
+    restarted = _make_app(tmp_path)
+    assert {item["id"]: item["name"] for item in restarted.job_manager.list_jobs()} == {
+        "default": "主力", job["id"]: "欣欣 18:00"}

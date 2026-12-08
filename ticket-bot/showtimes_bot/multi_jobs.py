@@ -50,6 +50,9 @@ class MultiJobManager:
                 ports.add(port)
             for item in definitions:
                 factory(item["id"], item["name"], item["debug_port"])
+            default_name, default = payload.get("default_name"), self.apps.get("default")
+            if default is not None and isinstance(default_name, str) and 0 < len(default_name.strip()) <= 60:
+                default.config["SHOWTIMES_JOB_NAME"] = default_name.strip()
             if ports:
                 self._next_port = max(ports) + 1
         except (OSError, ValueError, KeyError, TypeError):
@@ -71,7 +74,11 @@ class MultiJobManager:
         try:
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
                 temporary = handle.name
-                json.dump({"version": 1, "jobs": definitions}, handle, ensure_ascii=False, indent=2)
+                payload = {"version": 1, "jobs": definitions}
+                default = self.apps.get("default")
+                if default is not None and default.config["SHOWTIMES_JOB_NAME"] != "預設任務":
+                    payload["default_name"] = default.config["SHOWTIMES_JOB_NAME"]
+                json.dump(payload, handle, ensure_ascii=False, indent=2)
             os.replace(temporary, path)
         finally:
             if temporary and os.path.exists(temporary):
@@ -127,6 +134,22 @@ class MultiJobManager:
                 self._persist()
             except (OSError, RuntimeError):
                 self.apps.pop(job_id, None)
+                raise
+            return self.snapshot(app)
+
+    def rename(self, job_id: str, name: str) -> dict:
+        with self.lock:
+            app = self.apps.get(job_id)
+            if app is None:
+                raise KeyError(job_id)
+            clean = str(name or "").strip()
+            if not clean or len(clean) > 60:
+                raise ValueError("任務名稱需為 1 到 60 字。")
+            previous, app.config["SHOWTIMES_JOB_NAME"] = app.config["SHOWTIMES_JOB_NAME"], clean
+            try:
+                self._persist()
+            except (OSError, RuntimeError):
+                app.config["SHOWTIMES_JOB_NAME"] = previous
                 raise
             return self.snapshot(app)
 

@@ -63,7 +63,7 @@ class ShowtimesBot:
     def describe(self) -> dict:
         return {"key": self.key, "label": self.label, "panel": "custom", "panel_script": "/s/static/dispatch_panel.js",
                 "legacy_port": self.legacy_port,
-                "steps": [], "capabilities": ["quick_start", "delete", "reset"], "texts": TEXTS}
+                "steps": [], "capabilities": ["quick_start", "rename", "delete", "reset"], "texts": TEXTS}
 
     def warning(self) -> str:
         return self.manager.registry_error or ""
@@ -95,7 +95,7 @@ class ShowtimesBot:
             id=item["id"], name=item["name"], debug_port=item["debug_port"],
             status=_status(item["status"], item["running"]), running=item["running"],
             browser_open=open_by_port[item["debug_port"]], last_log=item["last_log"],
-            removable=item["id"] != "default", extras={"reservation_count": item["reservation_count"]},
+            renamable=True, removable=item["id"] != "default", extras={"reservation_count": item["reservation_count"]},
         ) for item in items]
 
     def status(self, job_id: str) -> dict:
@@ -108,7 +108,14 @@ class ShowtimesBot:
         return {"id": job["id"], "name": job["name"], "debug_port": job["debug_port"]}
 
     def rename_job(self, job_id: str, name: str) -> dict:
-        raise BotError("秀泰的 bot 不能改名。", 400)
+        self._job(job_id)
+        try:
+            job = self.manager.rename(str(job_id), name)
+        except ValueError as exc:
+            raise BotError(str(exc), 400) from exc
+        except (OSError, RuntimeError) as exc:
+            raise BotError(self.manager.registry_error or "無法儲存任務名稱。", 500) from exc
+        return {"id": job["id"], "name": job["name"], "debug_port": job["debug_port"]}
 
     def delete_job(self, job_id: str) -> None:
         self._job(job_id)

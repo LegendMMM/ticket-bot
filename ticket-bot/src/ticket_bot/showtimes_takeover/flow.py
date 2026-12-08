@@ -1692,6 +1692,28 @@ async def read_showtime_options(*, cdp_url: str, page_url_substring: str) -> lis
         await cdp.close()
 
 
+READ_EVENT_PAGE_INFO_JS = r"""
+(() => {
+  if (!/^\/ticketing\/selectEvents\//i.test(location.pathname)) return null;
+  const text = n => String(n?.textContent || "").replace(/\s+/g, " ").trim();
+  const venue = [...document.querySelectorAll("h2,h3")].map(text).find(s => /影城/.test(s) && s.length <= 30) || "";
+  return {movie: text(document.querySelector("h1")).slice(0, 120), venue};
+})()
+"""
+
+
+async def read_event_page_info(*, cdp_url: str, page_url_substring: str) -> dict[str, str]:
+    """Movie title and cinema name shown on the showtime (event) page; read-only."""
+    cdp = CDPTakeoverEngine(command_timeout=5.0)
+    try:
+        await cdp.connect(cdp_url=cdp_url, page_url_substring=page_url_substring)
+        payload = await cdp.evaluate(READ_EVENT_PAGE_INFO_JS)
+    finally:
+        await cdp.close()
+    payload = payload if isinstance(payload, dict) else {}
+    return {key: str(payload.get(key) or "").strip() for key in ("movie", "venue")}
+
+
 class ShowtimesTakeoverFlow:
     """Take over a ShowTimes tab and stop before touching confirmOrder controls."""
 
@@ -1735,9 +1757,11 @@ class ShowtimesTakeoverFlow:
         self._ticket_next_inflight = False
         self._ticket_next_started_at = 0.0
         self._ticket_popup_confirmed = False
-        # Opt-in experiment only. The production checkout does not enable this.
-        # Test branch: on by default so retries happen on the seat page; "0" disables.
-        self._seat_url_fallback_enabled = os.environ.get("SHOWTIMES_SEAT_URL_FALLBACK") != "0"
+        # Opt-in only: off unless the panel switch (config) or SHOWTIMES_SEAT_URL_FALLBACK=1 enables it.
+        self._seat_url_fallback_enabled = (
+            bool(getattr(config.showtimes, "seat_url_fallback", False))
+            or os.environ.get("SHOWTIMES_SEAT_URL_FALLBACK") == "1"
+        )
         self._seat_url_verified = False
         self._ticket_submission_url = ""
         self._ticket_submission_context: dict[str, str] = {}

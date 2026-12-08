@@ -557,12 +557,27 @@
     const label = statusLabel(job.status, job.platform);
     return job.browser_open ? label : `${label} · Chrome 未開`;
   }
+  // ---------- 收合：把沒在用的 bot 收起來（只記在這個瀏覽器）----------
+  const FOLD_KEY = "cinema.foldedBots";
+  const foldedOpen = new Set();   // 哪幾家的「已收合」清單目前是打開的
+  let folded = new Set(Object.keys(store.read(FOLD_KEY)));
+  // 執行中、已搶到的 bot 一律顯示，不會被收起來藏住。
+  const isFolded = (job) => folded.has(job.uid) && !job.running && job.status !== "success";
+  function setFolded(uids, on) {
+    for (const uid of uids) { if (on) folded.add(uid); else folded.delete(uid); }
+    store.write(FOLD_KEY, Object.fromEntries([...folded].map((uid) => [uid, 1])));
+    renderJobs(); renderBoard();
+  }
+  const unused = (job) => !job.running && job.status !== "success" && !job.browser_open;
+
   function renderJobs() {
     const list = $("task-list");
-    const key = JSON.stringify(jobs.map((job) => job.uid));
+    const shown = jobs.filter((job) => !isFolded(job) || job.uid === jobUid);
+    const hidden = jobs.length - shown.length;
+    const key = JSON.stringify([shown.map((job) => job.uid), hidden]);
     if (key !== lastJobsKey) {
       jobEls.clear();
-      const items = jobs.map((job) => {
+      const items = shown.map((job) => {
         const li = document.createElement("li");
         li.className = "task";
         const main = document.createElement("button");
@@ -583,6 +598,7 @@
         jobEls.set(job.uid, {li, main, dot, text, sub, state, jump});
         return li;
       });
+      if (hidden) items.push(Object.assign(document.createElement("li"), {className: "muted pad sm", textContent: `另有 ${hidden} 隻已收合（在派遣板展開）`}));
       list.replaceChildren(...(items.length ? items : [Object.assign(document.createElement("li"), {className: "muted pad", textContent: "還沒有 bot"})]));
       lastJobsKey = key;
     }
@@ -634,15 +650,29 @@
     const main = document.createElement("button"); main.type = "button";
     const jump = document.createElement("button"); jump.type = "button"; jump.className = "btn ghost sm"; jump.textContent = "跳到 Chrome";
     const more = document.createElement("button"); more.type = "button"; more.className = "btn ghost sm"; more.textContent = "設定";
-    actions.append(main, jump, more);
+    const fold = document.createElement("button"); fold.type = "button"; fold.className = "btn ghost sm"; fold.textContent = "收合";
+    fold.title = "先把這隻 bot 收起來，要用時再展開";
+    fold.addEventListener("click", (event) => { event.stopPropagation(); setFolded([job.uid], true); });
+    actions.append(main, jump, more, fold);
     card.append(top, target, state, log, actions);
     const current = () => jobs.find((item) => item.uid === job.uid) || job;
     main.addEventListener("click", (event) => { event.stopPropagation(); const action = cardAction(current()); if (action.run) act(action.run); });
     jump.addEventListener("click", (event) => { event.stopPropagation(); jumpTo(job.uid); });
     card.addEventListener("click", () => openDetail(job.uid));
     card.addEventListener("keydown", (event) => { if (event.target === card && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); openDetail(job.uid); } });
-    cardEls.set(job.uid, {card, dot, name, chip, target, state, log, main, jump});
+    cardEls.set(job.uid, {card, dot, name, chip, target, state, log, main, jump, fold});
     return card;
+  }
+  function buildFoldedRow(job) {
+    const row = document.createElement("div"); row.className = "folded-row";
+    const open = document.createElement("button"); open.type = "button"; open.className = "folded-name";
+    open.textContent = job.name || job.id; open.title = "開啟設定與紀錄";
+    open.addEventListener("click", () => openDetail(job.uid));
+    const chip = document.createElement("span"); chip.className = `chip${job.browser_open ? " on" : ""}`; chip.textContent = `Chrome ${job.debug_port}`;
+    const show = document.createElement("button"); show.type = "button"; show.className = "btn ghost sm"; show.textContent = "展開";
+    show.addEventListener("click", () => setFolded([job.uid], false));
+    row.append(open, chip, show);
+    return row;
   }
   function renderBoard() {
     const running = jobs.filter((job) => job.running).length;
@@ -651,7 +681,7 @@
     $("board-totals").textContent = jobs.length
       ? [`${running} 隻執行中`, done ? `${done} 隻已搶到` : "", `${idle} 隻待命`].filter(Boolean).join(" · ") : "";
     if (view === "board") document.title = `${alertFor ? "【注意】" : running ? `(${running}) ` : ""}影城搶票 · 派遣板`;
-    const key = JSON.stringify(jobs.map((job) => job.uid));
+    const key = JSON.stringify(jobs.map((job) => [job.uid, isFolded(job), isFolded(job) ? [job.name, job.browser_open] : 0]));
     if (key !== lastBoardKey) {
       cardEls.clear();
       const groups = BOTS.map((meta) => meta.key).map((p) => {
@@ -662,10 +692,28 @@
         const count = document.createElement("span"); count.className = "muted sm"; count.dataset.count = p;
         const add = document.createElement("button"); add.type = "button"; add.className = "btn ghost sm"; add.textContent = `＋ 派出${site(p)} bot`;
         add.addEventListener("click", () => act(() => dispatch(p)));
-        head.append(tag, title, count, add);
+        const mine = jobs.filter((job) => job.platform === p);
+        const away = mine.filter(isFolded);
+        const foldAll = document.createElement("button"); foldAll.type = "button"; foldAll.className = "btn ghost sm fold-all"; foldAll.textContent = "收合沒在用的";
+        foldAll.title = "把沒在執行、Chrome 也沒開的 bot 收起來";
+        foldAll.dataset.foldAll = p;
+        foldAll.addEventListener("click", () => setFolded(jobs.filter((job) => job.platform === p && unused(job)).map((job) => job.uid), true));
+        head.append(tag, title, count, foldAll, add);
         const grid = document.createElement("div"); grid.className = "bot-grid";
-        grid.append(...jobs.filter((job) => job.platform === p).map(buildCard));
+        grid.append(...mine.filter((job) => !isFolded(job)).map(buildCard));
         section.append(head, grid);
+        if (away.length) {
+          const box = document.createElement("details"); box.className = "folded";
+          box.open = foldedOpen.has(p);
+          box.addEventListener("toggle", () => { if (box.open) foldedOpen.add(p); else foldedOpen.delete(p); });
+          const summary = document.createElement("summary"); summary.textContent = `已收合 ${away.length} 隻`;
+          const all = document.createElement("button"); all.type = "button"; all.className = "btn ghost sm"; all.textContent = "全部展開";
+          all.addEventListener("click", () => setFolded(away.map((job) => job.uid), false));
+          const rows = document.createElement("div"); rows.className = "folded-rows";
+          rows.append(...away.map(buildFoldedRow), all);
+          box.append(summary, rows);
+          section.append(box);
+        }
         return section;
       });
       $("board-groups").replaceChildren(...groups);
@@ -675,6 +723,8 @@
       const mine = jobs.filter((job) => job.platform === p);
       const el = document.querySelector(`[data-count="${p}"]`);
       if (el) el.textContent = `${mine.filter((job) => job.running).length} 隻執行中 · 共 ${mine.length} 隻`;
+      const foldAll = document.querySelector(`[data-fold-all="${p}"]`);
+      if (foldAll) foldAll.hidden = !mine.some((job) => unused(job) && !isFolded(job));
     }
     for (const job of jobs) {
       const el = cardEls.get(job.uid);
@@ -694,6 +744,7 @@
       el.main.className = `btn sm ${action.cls}`.trim();
       el.main.disabled = Boolean(action.off) || busy;
       el.jump.disabled = !job.browser_open;
+      el.fold.hidden = Boolean(job.running) || job.status === "success";
     }
   }
   async function pollJobs() {

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import threading
 import time
 import uuid
@@ -62,12 +63,22 @@ class CaseStore:
         raw_show = data.get("showtime") if isinstance(data.get("showtime"), dict) else {}
         showtime = {key: str(raw_show.get(key) or "").strip()[:200] for key in ("option_id", "value", "text")}
         movie_title = str(data.get("movie_title") or "").strip()[:120]
-        name = str(data.get("name") or "").strip()[:120] or showtime["text"] or showtime["value"] or "未命名場次"
-        if movie_title and movie_title not in name:
-            name = f"{movie_title} · {name}"[:120]
+        venue = str(data.get("venue") or "").strip()[:40]
+        tickets = str(data.get("tickets") or "").strip()[:20]
+        name = str(data.get("name") or "").strip()[:120]
+        if name:  # 自訂名稱：只補上電影名
+            if movie_title and movie_title not in name:
+                name = f"{movie_title} · {name}"[:120]
+        else:     # 電影 · 影城 · 時間 · 張數
+            when = showtime["text"] or showtime["value"]
+            day = re.search(r"[?&]date=\d{4}-(\d{2})-(\d{2})(?:&|$)", page_url)
+            if day and when and not re.search(r"\d{1,2}/\d{1,2}", when):
+                when = f"{int(day.group(1))}/{int(day.group(2))} {when}"
+            short_venue = re.sub(r"秀泰影城$", "", venue) or venue
+            name = " · ".join(part for part in (movie_title, short_venue, when, tickets) if part)[:120] or "未命名場次"
         case = {
             "id": uuid.uuid4().hex[:12], "name": name, "created_at": int(time.time()),
-            "page_url": page_url, "movie_title": movie_title, "showtime": showtime,
+            "page_url": page_url, "movie_title": movie_title, "venue": venue, "showtime": showtime,
             "settings": _scalars(data.get("settings")), "timing": _scalars(data.get("timing")),
         }
         with self.lock:

@@ -181,6 +181,8 @@ class ShowtimesConfig:
     ticket_type: str = "full"  # full / student / child / senior / love
     # 頁面沒有指定票種時改選第幾種（由上往下，1 起算）；0 = 自動（活動票優先，否則第一種）。
     ticket_fallback_index: int = 0
+    # 票種頁送出被拒時，直接用網址跳到選位頁（預設關閉）。
+    seat_url_fallback: bool = False
     manual_seat_selection: bool = True
     seat_selection_mode: str = ""  # manual / center_auto / center_anchor / top_right
     seat_anchor: str = ""  # canonical form: 4排8號

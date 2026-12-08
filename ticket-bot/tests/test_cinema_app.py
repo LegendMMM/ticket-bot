@@ -128,7 +128,9 @@ def test_every_bot_is_driven_through_the_same_routes(client):
     assert client.delete(f"/api/bots/v/jobs/{job['id']}").get_json() == {"status": "deleted"}
     assert client.delete("/api/bots/v/jobs/default").status_code >= 400
     # 做不到的事會明講，不會假裝成功
-    assert client.patch("/api/bots/s/jobs/default", json={"name": "x"}).status_code == 400
+    assert client.patch("/api/bots/s/jobs/default", json={"name": ""}).status_code == 400
+    assert client.patch("/api/bots/s/jobs/default", json={"name": "欣欣主力"}).status_code == 200
+    assert "欣欣主力" in [item["name"] for item in client.get("/api/jobs").get_json()["jobs"]]
     assert client.delete("/api/bots/m/jobs/default").status_code == 400
     assert client.patch("/api/bots/m/jobs/default", json={"name": "x"}).status_code == 400
     # 美麗華：自己派出的任務可以改名、收回

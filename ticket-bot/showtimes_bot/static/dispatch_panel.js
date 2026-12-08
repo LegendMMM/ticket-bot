@@ -11,7 +11,7 @@
     const $ = (id) => document.getElementById(id);
     const TICKET_TYPES = {full: "全票", student: "學生票", child: "兒童票", senior: "敬老票", love: "愛心票"};
     const SHOWTIME_HINT = "先登入並停在目標場次頁再按「抓場次」。開始前會重新核對，不會改搶其他場。";
-    const FIELDS = ["page_url_substring", "event_name", "seat_selection_mode", "seat_anchor", "skip_concessions", "sale_time", "ticket_fallback_index"];
+    const FIELDS = ["page_url_substring", "event_name", "seat_selection_mode", "seat_anchor", "skip_concessions", "sale_time", "ticket_fallback_index", "seat_url_fallback"];
     const TIMING = {
       presale_far_retry_seconds: 1, presale_near_retry_seconds: 0.2, presale_rush_retry_seconds: 0.05,
       seat_release_retry_seconds: 0.2, seat_stale_refresh_seconds: 1, event_restore_retry_seconds: 2,
@@ -19,7 +19,7 @@
       cdp_recovery_delay_seconds: 1,
     };
     const DEFAULTS = {page_url_substring: "showtimes.com.tw/ticketing", event_name: "ShowTimes Takeover",
-      seat_selection_mode: "center_auto", seat_anchor: "", skip_concessions: true, sale_time: "", ticket_fallback_index: "0"};
+      seat_selection_mode: "center_auto", seat_anchor: "", skip_concessions: true, sale_time: "", ticket_fallback_index: "0", seat_url_fallback: false};
     const formKey = (id) => `showtimes_job_${id}_form_v1`;
     const timingKey = (id) => `showtimes_job_${id}_timing_seconds_v1`;
 
@@ -89,7 +89,7 @@
     function fillForm(saved, timing) {
       for (const key of FIELDS) {
         const el = $(`s_${key}`);
-        if (el.type === "checkbox") el.checked = saved[key] !== false;
+        if (el.type === "checkbox") el.checked = DEFAULTS[key] === false ? saved[key] === true : saved[key] !== false;
         else if (el.tagName === "SELECT") el.value = Array.from(el.options).some((o) => o.value === saved[key]) ? saved[key] : DEFAULTS[key];
         else el.value = String(saved[key] ?? "");
       }
@@ -154,6 +154,7 @@
         ticket_count: Number(ticketCount || 2), ticket_type: values.ticket_type,
         ticket_fallback_index: Number(values.ticket_fallback_index) || 0,
         seat_selection_mode: values.seat_selection_mode, seat_anchor: values.seat_anchor.trim(),
+        seat_url_fallback: values.seat_url_fallback === true,
         skip_concessions: values.skip_concessions, sale_time: values.sale_time.trim(),
         ...readTiming(),
       };
@@ -198,7 +199,7 @@
       const settings = {...values};
       delete settings.showtime;
       const data = await api("/api/cases", "POST", {
-        name: `${show.text || show.value} · ${ticketCount} 張${TICKET_TYPES[values.ticket_type] || ""}`,
+        tickets: `${ticketCount} 張${TICKET_TYPES[values.ticket_type] || ""}`,
         debug_port: host.job()?.debug_port, page_url_substring: values.page_url_substring.trim(),
         showtime: {option_id: show.optionId, value: show.value, text: show.text},
         settings, timing: readTiming(),
