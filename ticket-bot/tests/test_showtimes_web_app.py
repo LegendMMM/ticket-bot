@@ -1080,3 +1080,32 @@ def test_showtimes_jobs_can_be_renamed_and_names_survive_restart(tmp_path):
     restarted = _make_app(tmp_path)
     assert {item["id"]: item["name"] for item in restarted.job_manager.list_jobs()} == {
         "default": "主力", job["id"]: "欣欣 18:00"}
+
+
+def test_discord_notification_uses_saved_case_cinema(monkeypatch, tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    notifications = []
+
+    async def fake_send_discord(**kwargs):
+        notifications.append(kwargs)
+        return True
+
+    monkeypatch.setattr(web_app, "send_discord", fake_send_discord)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "saved_showtimes.json").write_text(json.dumps([
+        {"id": "a", "page_url": "https://www.showtimes.com.tw/ticketing/selectEvents/2/13227?date=2026-12-12",
+         "venue": "板橋大遠百秀泰影城"},
+        {"id": "b", "page_url": "https://www.showtimes.com.tw/ticketing/selectEvents/5/13227", "venue": "台中站前秀泰影城"},
+    ], ensure_ascii=False), encoding="utf-8")
+    app = _make_app(tmp_path)
+    app.bot_state["discord_webhook_url"] = "https://discord.com/api/webhooks/payload"
+    app.bot_instance = SimpleNamespace(
+        _target_event_url="https://www.showtimes.com.tw/ticketing/selectEvents/2/13227?date=2026-12-13")
+
+    assert app.test_client().post("/api/start", json=[]).status_code == 400
+
+    assert notifications[0]["cinema"] == "板橋大遠百秀泰影城"
+    assert notifications[0]["job_name"]
+    assert "任務：" not in notifications[0]["details"]

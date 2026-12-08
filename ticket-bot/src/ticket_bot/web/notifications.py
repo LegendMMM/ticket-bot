@@ -117,7 +117,7 @@ class NotificationService:
                 self.use_webhook(value)
             return bool(sent)
 
-    async def notify_blocked(self, event, reason="") -> bool:
+    async def notify_blocked(self, event, reason="", cinema="") -> bool:
         webhook = self.webhook
         if not webhook or not self.enabled:
             return False
@@ -127,9 +127,10 @@ class NotificationService:
         )
         return bool(await self.sender(webhook_url=webhook, event_name=event.name,
                                       url=event.url, status="被威秀阻擋，已停止", platform="vieshow",
-                                      mention_user_id=self.mention_user_id, details=request_details))
+                                      mention_user_id=self.mention_user_id, details=request_details,
+                                      cinema=cinema))
 
-    async def notify_attention(self, event, status, details="") -> bool:
+    async def notify_attention(self, event, status, details="", cinema="") -> bool:
         """A run needs a human but keeps going (e.g. VieShow rejected the seat choice)."""
         webhook = self.webhook
         if not webhook or not self.enabled:
@@ -137,13 +138,15 @@ class NotificationService:
         request_details = f"指定場次：{event.date_keyword or '目前頁面'}\n{details}".strip()
         return bool(await self.sender(webhook_url=webhook, event_name=event.name,
                                       url=event.url, status=status, platform="vieshow",
-                                      mention_user_id=self.mention_user_id, details=request_details))
+                                      mention_user_id=self.mention_user_id, details=request_details,
+                                      cinema=cinema))
 
-    async def notify_success(self, event, details="") -> bool:
+    async def notify_success(self, event, details="", cinema="") -> bool:
         webhook = self.webhook
         if not webhook or not self.enabled:
             return False
         request_details = f"指定場次：{event.date_keyword or '目前頁面'}\n票數：{event.ticket_count}\n{details}"
         return bool(await self.sender(webhook_url=webhook, event_name=event.name,
                                       url=event.url, status="搶票成功", platform="vieshow",
-                                      mention_user_id=self.mention_user_id, details=request_details))
+                                      mention_user_id=self.mention_user_id, details=request_details,
+                                      cinema=cinema))

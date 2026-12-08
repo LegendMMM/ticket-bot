@@ -96,7 +96,7 @@ async def test_discord_embed_fields(httpx_mock):
     assert body["username"] == "Ticket Bot"
     assert body["embeds"][0]["title"] == "演唱會"
     fields = {f["name"]: f["value"] for f in body["embeds"][0]["fields"]}
-    assert fields["平台"] == "tixcraft"
+    assert fields["平台"] == "拓元"
     assert fields["狀態"] == "搶票成功"
 
 
@@ -119,7 +119,7 @@ async def test_discord_mentions_only_the_requested_user(httpx_mock):
 
     import json
     body = json.loads(requests[0].content)
-    assert body["content"] == "<@123456789012345678>"
+    assert body["content"] == "<@123456789012345678> 秀泰｜已到確認訂單頁（待手動完成）"
     assert body["allowed_mentions"] == {
         "parse": [],
         "users": ["123456789012345678"],
@@ -144,3 +144,46 @@ async def test_showtimes_completion_details_do_not_claim_payment(httpx_mock):
     description = body["embeds"][0]["description"]
     assert "4排8號" in description
     assert "尚未送出最終訂單或付款" in description
+
+
+@pytest.mark.asyncio
+async def test_discord_adds_job_time_and_push_summary(httpx_mock):
+    import json
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(204)
+
+    httpx_mock.add_callback(handler, url="https://discord.com/api/webhooks/summary")
+    await send_discord(
+        "https://discord.com/api/webhooks/summary", "電影活動", status="搶票警告：座位被搶走",
+        platform="showtimes", mention_user_id="123456789012345678", job_name="任務 2",
+    )
+    body = json.loads(requests[0].content)
+    embed = body["embeds"][0]
+    fields = {f["name"]: f["value"] for f in embed["fields"]}
+    assert fields == {"平台": "秀泰", "狀態": "搶票警告：座位被搶走", "任務": "任務 2"}
+    assert embed["timestamp"]
+    assert body["content"] == "<@123456789012345678> 秀泰｜任務 2｜搶票警告：座位被搶走"
+    assert "狀態：" not in embed["description"]
+
+
+@pytest.mark.asyncio
+async def test_discord_cinema_replaces_platform_field(httpx_mock):
+    import json
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(204)
+
+    httpx_mock.add_callback(handler, url="https://discord.com/api/webhooks/cinema")
+    await send_discord(
+        "https://discord.com/api/webhooks/cinema", "電影活動", platform="vieshow",
+        mention_user_id="123456789012345678", cinema="信義威秀",
+    )
+    body = json.loads(requests[0].content)
+    fields = {f["name"]: f["value"] for f in body["embeds"][0]["fields"]}
+    assert fields["影城"] == "信義威秀" and "平台" not in fields
+    assert body["content"].startswith("<@123456789012345678> 信義威秀｜")

@@ -31,7 +31,11 @@ from ticket_bot.showtimes_takeover import ShowtimesTakeoverFlow, read_showtime_o
 from ticket_bot.notifications.discord import send_discord  # noqa: E402
 from ticket_bot.web.browser import _app_data_dir, _detect_chrome_executable, lean_chrome_args  # noqa: E402, F401
 from ticket_bot.showtimes_takeover.coordination import SeatCoordinator  # noqa: E402
-from ticket_bot.showtimes_takeover.flow import _validated_select_events_url, read_event_page_info  # noqa: E402
+from ticket_bot.showtimes_takeover.flow import (  # noqa: E402
+    _select_events_identity,
+    _validated_select_events_url,
+    read_event_page_info,
+)
 from showtimes_bot.cases import store_for as _case_store_for  # noqa: E402
 from showtimes_bot.multi_jobs import MultiJobManager  # noqa: E402
 from showtimes_bot.runtime import (  # noqa: E402
@@ -511,6 +515,27 @@ def create_app(
     def _status_callback(message: str) -> None:
         _add_log(message)
 
+    def _notification_cinema() -> str:
+        """這次任務的影城：先用已存案件（同一個場次頁），沒有就用搶票途中讀到的頁面資訊。"""
+        bot = app.bot_instance
+        identity = _select_events_identity(getattr(bot, "_target_event_url", ""))
+        if identity:
+            try:
+                venues = {str(case.get("venue") or "").strip() for case in cases.list()
+                          if _select_events_identity(case.get("page_url")) == identity}
+            except OSError:
+                venues = set()
+            venues.discard("")
+            if len(venues) == 1:
+                return venues.pop()
+        context = getattr(bot, "_ticket_submission_context", None)
+        return str(context.get("venue") or "").strip() if isinstance(context, dict) else ""
+
+    def _notification_details() -> str:
+        """通知用的細節：任務、活動已經在標題和欄位上，不重複列。"""
+        return "\n".join(line for line in str(app.bot_state["booking_details"] or "").splitlines()
+                         if not line.startswith(("任務：", "活動：")))
+
     def _send_flow_discord_notification(
         *,
         event_name: str,
@@ -544,7 +569,9 @@ def create_app(
                     status=status,
                     platform="showtimes",
                     mention_user_id=app.bot_state["discord_mention_user_id"],
-                    details=app.bot_state["booking_details"],
+                    details=_notification_details(),
+                    job_name=app.config["SHOWTIMES_JOB_NAME"],
+                    cinema=_notification_cinema(),
                 )
                 notified = (
                     loop.run_until_complete(delivery)
@@ -596,7 +623,9 @@ def create_app(
                 status=f"{prefix}：{message}",
                 platform="showtimes",
                 mention_user_id=app.bot_state["discord_mention_user_id"],
-                details=app.bot_state["booking_details"],
+                details=_notification_details(),
+                job_name=app.config["SHOWTIMES_JOB_NAME"],
+                cinema=_notification_cinema(),
             )
             _add_log(
                 "Discord warning notification sent."

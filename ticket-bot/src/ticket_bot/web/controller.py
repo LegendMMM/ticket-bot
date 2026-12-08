@@ -7,6 +7,7 @@ import threading
 import time
 from uuid import uuid4
 
+from ticket_bot.platforms.vieshow_parser import THEATER_CODES
 from ticket_bot.web.notifications import redact
 from ticket_bot.web.runtime import RuntimeSpec
 
@@ -161,13 +162,23 @@ class RunController:
         if self.task is not None and not self.task.done():
             self.task.cancel()
 
+    def _cinema(self, spec: RuntimeSpec) -> dict:
+        """通知要帶的影城：BOT 點場次時讀到的分館，沒有就用設定的影城代碼／關鍵字。"""
+        picked = getattr(self.bot, "_picked_showtime", None)
+        cinema = str(picked.get("cinema") or "").strip() if isinstance(picked, dict) else ""
+        vieshow = getattr(spec.config, "vieshow", None)
+        if not cinema and vieshow is not None:
+            code = str(getattr(vieshow, "theater_code", "") or "").strip().upper()
+            cinema = THEATER_CODES.get(code) or str(getattr(vieshow, "theater_keyword", "") or "").strip()
+        return {"cinema": cinema} if cinema else {}
+
     async def _send_attention(self, spec: RuntimeSpec, status: str, details: str = "") -> bool:
         notify = getattr(self.notifications, "notify_attention", None)
         if notify is None or not getattr(self.notifications, "enabled", True) or not self.notifications.webhook:
             self.add_log(f"Discord 通知未開啟，沒有送出提醒：{status}")
             return False
         try:
-            sent = bool(await notify(spec.event, status=status, details=details))
+            sent = bool(await notify(spec.event, status=status, details=details, **self._cinema(spec)))
         except Exception as exc:
             self.add_log(f"Discord 提醒送出失敗：{exc}")
             return False
@@ -199,7 +210,7 @@ class RunController:
             notify_blocked = getattr(self.notifications, "notify_blocked", None)
             if notify_blocked is not None and getattr(self.notifications, "enabled", True) and self.notifications.webhook:
                 try:
-                    sent = await notify_blocked(spec.event, reason=blocked_reason)
+                    sent = await notify_blocked(spec.event, reason=blocked_reason, **self._cinema(spec))
                     self.add_log("Discord block alert sent." if sent else "Discord block alert was rejected.")
                 except Exception as exc:
                     self.add_log(f"Discord block alert failed: {exc}")
@@ -212,7 +223,8 @@ class RunController:
                 self.state["notification_status"] = "sending"
             try:
                 details = getattr(self.bot, "notification_details", "")
-                sent = await self.notifications.notify_success(spec.event, **({"details": details} if details else {}))
+                sent = await self.notifications.notify_success(spec.event, **({"details": details} if details else {}),
+                                                               **self._cinema(spec))
                 with self.lock:
                     self.state["discord_notification_sent"] = sent
                     self.state["notification_status"] = "sent" if sent else "failed"
