@@ -60,7 +60,6 @@ async def send_discord(
         item["inline"] = True
 
     payload = {
-        "username": "Ticket Bot",
         "embeds": [
             {
                 "title": str(event_name)[:256],

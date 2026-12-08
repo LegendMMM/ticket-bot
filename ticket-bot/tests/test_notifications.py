@@ -93,7 +93,7 @@ async def test_discord_embed_fields(httpx_mock):
     assert len(requests) == 1
     import json
     body = json.loads(requests[0].content)
-    assert body["username"] == "Ticket Bot"
+    assert "username" not in body  # 用 webhook 自己設定的名稱
     assert body["embeds"][0]["title"] == "演唱會"
     fields = {f["name"]: f["value"] for f in body["embeds"][0]["fields"]}
     assert fields["平台"] == "拓元"

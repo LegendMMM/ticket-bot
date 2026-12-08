@@ -193,7 +193,6 @@ class DiscordNotifier:
         if target:
             lines.append(f"[場次資料]({target})（請優先使用原專用 Chrome）")
         payload = {
-            "username": "Ticket Bot",
             "allowed_mentions": {"parse": []},
             "embeds": [{
                 "title": "美麗華 Discord 測試通知" if test else (_text(details.get("movie")) or "美麗華訂票通知"),
