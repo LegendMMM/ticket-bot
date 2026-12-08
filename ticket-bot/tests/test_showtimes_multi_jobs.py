@@ -559,3 +559,39 @@ def test_managed_browser_ownership_requires_exact_profile_and_port(monkeypatch):
     assert web_app._managed_browser_owns_port(9335) is False
     process["CommandLine"] = 'chrome.exe --remote-debugging-port=9334 --user-data-dir=C:\\unrelated'
     assert web_app._managed_browser_owns_port(9334) is False
+
+
+def test_posix_browser_ownership_follows_the_port_listener(monkeypatch):
+    if web_app.os.name == "nt":
+        pytest.skip("macOS / Linux process validation")
+    monkeypatch.setattr(web_app, "_app_data_dir", lambda: web_app.Path("/Users/me/Library/Application Support"))
+    profile = web_app._debug_user_data_dir("Google Chrome", 9334)
+    lines = {"9334": f"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=9334 --user-data-dir={profile} --new-window"}
+
+    def fake_run(command, **_kwargs):
+        if command[0] == "lsof":
+            port = command[2].removeprefix("-iTCP:")
+            return SimpleNamespace(stdout="4242\n" if port in lines else "")
+        return SimpleNamespace(stdout=lines["9334"] + "\n")
+
+    monkeypatch.setattr(web_app.subprocess, "run", fake_run)
+    assert web_app._managed_browser_owns_port(9334) is True
+    assert web_app._managed_browser_owns_port(9335) is False
+    lines["9334"] = "chrome --remote-debugging-port=9334 --user-data-dir=/tmp/unrelated"
+    assert web_app._managed_browser_owns_port(9334) is False
+    lines["9334"] = f"chrome --remote-debugging-port=93345 --user-data-dir={profile}"
+    assert web_app._managed_browser_owns_port(9334) is False
+
+
+def test_mac_edge_gets_its_own_profile_under_app_data(monkeypatch, tmp_path):
+    monkeypatch.setattr(web_app, "_app_data_dir", lambda: tmp_path)
+    edge = "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+    assert web_app._debug_user_data_dir(edge) == tmp_path / "ticket-bot" / "showtimes-edge-debug-profile"
+
+
+def test_browser_kind_comes_from_the_file_name_not_the_folder(monkeypatch, tmp_path):
+    monkeypatch.setattr(web_app, "_app_data_dir", lambda: tmp_path)
+    chrome = r"C:\Users\Edgar\AppData\Local\Google\Chrome\Application\chrome.exe"
+    assert web_app._debug_user_data_dir(chrome).name == "showtimes-chrome-debug-profile"
+    assert web_app._debug_user_data_dir(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe").name == "showtimes-edge-debug-profile"
+    assert web_app._debug_user_data_dir("msedge.exe", 9334).name == "showtimes-edge-debug-profile-9334"

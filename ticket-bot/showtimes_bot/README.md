@@ -27,10 +27,16 @@ Copy-Item showtimes_bot\config.example.yaml showtimes_bot\config.yaml
 showtimes_bot\start_showtimes_web.bat
 ```
 
+macOS / Linux：
+
+```bash
+./showtimes_bot/start_showtimes_web.sh   # 或在 Finder 雙擊 start_showtimes.command
+```
+
 開啟 [http://127.0.0.1:5050](http://127.0.0.1:5050) 後：
 
 1. 按「開啟秀泰 Chrome」，或自行開啟 CDP port `9333` 的 Chrome。
-2. 在秀泰頁面手動完成登入或驗證。專用 profile 位於 `%LOCALAPPDATA%\ticket-bot\showtimes-chrome-debug-profile`。
+2. 在秀泰頁面手動完成登入或驗證。專用 profile 位於 `%LOCALAPPDATA%\ticket-bot\showtimes-chrome-debug-profile`（macOS：`~/Library/Application Support/ticket-bot/showtimes-chrome-debug-profile`）。
 3. 在「Discord 通知」貼上 webhook，按「儲存並測試」。測試成功後只會寫入 `showtimes_bot\.env`，UI、API 與 log 不會回傳完整 URL。
 4. 停在目標特別場的場次頁，按「重新讀取場次」，確認時間後再按「開始接手」。
 

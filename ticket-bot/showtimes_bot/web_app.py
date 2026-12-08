@@ -8,7 +8,6 @@ import os
 from collections import deque
 from pathlib import Path
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -30,7 +29,7 @@ if str(SRC) not in sys.path:
 
 from ticket_bot.showtimes_takeover import ShowtimesTakeoverFlow, read_showtime_options  # noqa: E402
 from ticket_bot.notifications.discord import send_discord  # noqa: E402
-from ticket_bot.web.browser import lean_chrome_args  # noqa: E402
+from ticket_bot.web.browser import _app_data_dir, _detect_chrome_executable, lean_chrome_args  # noqa: E402, F401
 from ticket_bot.showtimes_takeover.coordination import SeatCoordinator  # noqa: E402
 from ticket_bot.showtimes_takeover.flow import _validated_select_events_url, read_event_page_info  # noqa: E402
 from showtimes_bot.cases import store_for as _case_store_for  # noqa: E402
@@ -190,31 +189,12 @@ def _is_local_port_open(port: int) -> bool:
         return False
 
 
-def _detect_chrome_executable() -> str:
-    candidates = [
-        os.getenv("BROWSER_EXECUTABLE_PATH", ""),
-        os.getenv("CHROME_EXECUTABLE_PATH", ""),
-        os.path.join(os.getenv("ProgramFiles", ""), "Google", "Chrome", "Application", "chrome.exe"),
-        os.path.join(os.getenv("ProgramFiles(x86)", ""), "Google", "Chrome", "Application", "chrome.exe"),
-        os.path.join(os.getenv("LOCALAPPDATA", ""), "Google", "Chrome", "Application", "chrome.exe"),
-        os.path.join(os.getenv("ProgramFiles", ""), "Microsoft", "Edge", "Application", "msedge.exe"),
-        os.path.join(os.getenv("ProgramFiles(x86)", ""), "Microsoft", "Edge", "Application", "msedge.exe"),
-        os.path.join(os.getenv("LOCALAPPDATA", ""), "Microsoft", "Edge", "Application", "msedge.exe"),
-        shutil.which("chrome") or "",
-        shutil.which("msedge") or "",
-    ]
-    for path in candidates:
-        if path and os.path.exists(path):
-            return path
-    return ""
-
-
 def _debug_user_data_dir(executable_path: str, debug_port: int = DEFAULT_DEBUG_PORT) -> Path:
-    local_appdata = Path(os.getenv("LOCALAPPDATA", str(Path.home())))
-    exe_lower = executable_path.lower()
-    browser = "edge" if "msedge" in exe_lower else "chrome"
+    # Only the file name decides: "msedge.exe" / "Microsoft Edge", never a folder name such as "Edgar".
+    name = re.split(r"[\\/]", executable_path)[-1].lower()
+    browser = "edge" if "edge" in name else "chrome"
     suffix = "" if debug_port == DEFAULT_DEBUG_PORT else f"-{debug_port}"
-    return local_appdata / "ticket-bot" / f"showtimes-{browser}-debug-profile{suffix}"
+    return _app_data_dir() / "ticket-bot" / f"showtimes-{browser}-debug-profile{suffix}"
 
 
 def _launch_handoff_browser(debug_port: int, *, require_new: bool = False) -> tuple[bool, str]:
@@ -330,17 +310,43 @@ async def _navigate_target(cdp_url: str, page_filter: str, url: str) -> None:
         await cdp.close()
 
 
+def _command_line_owns_port(line: str, profile: str, debug_port: int) -> bool:
+    port_flag = rf'(?:^|\s)"?--remote-debugging-port={debug_port}(?=["\s]|$)'
+    profile_flag = rf'(?:^|\s)"?--user-data-dir="?{re.escape(profile)}(?=["\s]|$)'
+    return bool(re.search(port_flag, line) and re.search(profile_flag, line))
+
+
+def _posix_listener_command_lines(debug_port: int) -> list[str]:
+    """Command lines of the processes listening on the port (macOS / Linux)."""
+    listeners = subprocess.run(
+        ["lsof", "-nP", f"-iTCP:{debug_port}", "-sTCP:LISTEN", "-t"],
+        capture_output=True, text=True, timeout=8, check=False,
+    )
+    lines = []
+    for pid in listeners.stdout.split():
+        if pid.isdigit():
+            shown = subprocess.run(["ps", "-ww", "-o", "command=", "-p", pid],
+                                   capture_output=True, text=True, timeout=8, check=False)
+            lines.append(shown.stdout.strip())
+    return lines
+
+
 def _managed_browser_owns_port(debug_port: int) -> bool:
     """Verify restored Chrome instances by their dedicated port AND profile."""
-    if os.name != "nt":
-        return False
-    command = (
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-        "Get-CimInstance Win32_Process -Filter "
-        "\"Name = 'chrome.exe' OR Name = 'msedge.exe'\" | "
-        "Select-Object Name,CommandLine | ConvertTo-Json -Compress"
-    )
     try:
+        if os.name != "nt":
+            profiles = [str(_debug_user_data_dir(name, debug_port)) for name in ("chrome", "msedge")]
+            return any(
+                _command_line_owns_port(line, profile, debug_port)
+                for line in _posix_listener_command_lines(debug_port)
+                for profile in profiles
+            )
+        command = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "Get-CimInstance Win32_Process -Filter "
+            "\"Name = 'chrome.exe' OR Name = 'msedge.exe'\" | "
+            "Select-Object Name,CommandLine | ConvertTo-Json -Compress"
+        )
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
             capture_output=True, text=True, encoding="utf-8", timeout=8,
@@ -352,9 +358,7 @@ def _managed_browser_owns_port(debug_port: int) -> bool:
         for process in processes:
             line = str(process.get("CommandLine") or "").replace("/", "\\").lower()
             expected = str(_debug_user_data_dir(str(process.get("Name") or ""), debug_port)).replace("/", "\\").lower()
-            port_flag = rf'(?:^|\s)"?--remote-debugging-port={debug_port}(?=["\s]|$)'
-            profile_flag = rf'(?:^|\s)"?--user-data-dir="?{re.escape(expected)}(?=["\s]|$)'
-            if re.search(port_flag, line) and re.search(profile_flag, line):
+            if _command_line_owns_port(line, expected, debug_port):
                 return True
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
         return False
