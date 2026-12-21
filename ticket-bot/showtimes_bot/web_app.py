@@ -44,6 +44,7 @@ from showtimes_bot.runtime import (  # noqa: E402
     as_bool,
     as_int,
     build_runtime_objects,
+    ensure_config,
     load_yaml,
 )
 
@@ -446,6 +447,7 @@ def create_app(
 ) -> Flask:
     template_dir = Path(__file__).resolve().parent / "templates"
     app = Flask(__name__, template_folder=str(template_dir))
+    config_path = str(ensure_config(config_path))
     app.config["SHOWTIMES_CONFIG_PATH"] = config_path
     app.config["SHOWTIMES_ENV_PATH"] = str(Path(config_path).with_name(".env"))
     app.config["SHOWTIMES_JOB_ID"] = _job_id

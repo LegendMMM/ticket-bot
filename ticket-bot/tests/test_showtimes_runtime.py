@@ -1,4 +1,6 @@
-from showtimes_bot.runtime import apply_overrides, build_runtime_objects
+from pathlib import Path
+
+from showtimes_bot.runtime import apply_overrides, build_runtime_objects, ensure_config, load_yaml
 
 
 def test_showtimes_runtime_ignores_removed_release_schedule():
@@ -109,3 +111,27 @@ def test_showtimes_runtime_rejects_invalid_or_missing_anchor():
         except ValueError:
             continue
         raise AssertionError(f"seat anchor should have been rejected: {seat_anchor!r}")
+
+
+def test_missing_showtimes_config_is_created_from_example(tmp_path):
+    config_path = tmp_path / "nested" / "config.yaml"
+
+    created = ensure_config(config_path)
+    payload = load_yaml(config_path)
+
+    assert created == config_path
+    assert config_path.exists()
+    assert payload["event"]["url"] == "https://www.showtimes.com.tw/ticketing"
+    assert payload["showtimes"]["takeover"]["debug_port"] == 9333
+    assert Path(config_path).read_text(encoding="utf-8") == (
+        Path(__file__).resolve().parents[1] / "showtimes_bot" / "config.example.yaml"
+    ).read_text(encoding="utf-8")
+
+
+def test_existing_showtimes_config_is_left_unchanged(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("event:\n  name: keep-me\n", encoding="utf-8")
+
+    ensure_config(config_path)
+
+    assert load_yaml(config_path)["event"]["name"] == "keep-me"

@@ -28,11 +28,20 @@ class TestTheaterCodes:
     def test_known_codes(self):
         assert THEATER_CODES["TP"] == "信義威秀"
         assert THEATER_CODES["MU"] == "松仁MUVIE ONE"
+        assert THEATER_CODES["LK"] == "林口威秀"
+        assert THEATER_CODES["TY"] == "桃園威秀"
         assert THEATER_CODES["KS"] == "高雄威秀"
         assert THEATER_CODES["HL"] == "花蓮威秀"
 
+    def test_theater_names_are_valid_unicode(self):
+        for code, name in THEATER_CODES.items():
+            assert "\ufffd" not in name, f"{code} theater name is corrupted: {name!r}"
+            assert name.strip() == name
+
     def test_reverse_mapping(self):
         assert THEATER_NAME_TO_CODE["信義威秀"] == "TP"
+        assert THEATER_NAME_TO_CODE["林口威秀"] == "LK"
+        assert THEATER_NAME_TO_CODE["桃園威秀"] == "TY"
         assert THEATER_NAME_TO_CODE["高雄威秀"] == "KS"
 
 
@@ -50,6 +59,8 @@ class TestMatchesTheater:
 
     def test_no_match(self):
         assert matches_theater("信義威秀", "板橋") is False
+        assert matches_theater("林口威秀", "林口") is True
+        assert matches_theater("桃園威秀", "桃園") is True
 
     def test_empty_keyword(self):
         assert matches_theater("信義威秀", "") is False

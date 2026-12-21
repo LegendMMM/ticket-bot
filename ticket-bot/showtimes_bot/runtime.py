@@ -59,7 +59,25 @@ def as_seconds(value: object, default: float) -> float:
     return min(MAX_TIMING_SECONDS, max(MIN_TIMING_SECONDS, parsed))
 
 
+def default_config_example() -> Path:
+    return Path(__file__).resolve().parent / "config.example.yaml"
+
+
+def ensure_config(path: str | Path) -> Path:
+    """Create a missing ShowTimes config from the checked-in example."""
+    path = Path(path)
+    if path.exists():
+        return path
+    for example in (path.with_name("config.example.yaml"), default_config_example()):
+        if example.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(example.read_bytes())
+            return path
+    return path
+
+
 def load_yaml(path: Path) -> dict:
+    path = ensure_config(path)
     if not path.exists():
         raise FileNotFoundError(f"Config not found: {path}")
     with path.open("r", encoding="utf-8") as fh:
