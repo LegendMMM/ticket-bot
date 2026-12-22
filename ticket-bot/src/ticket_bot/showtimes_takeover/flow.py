@@ -443,6 +443,31 @@ READ_AUTH_GATE_JS = """
 """
 
 
+READ_HEADER_LOGIN_JS = r"""
+(() => {
+  const isVisible = (node) => {
+    const rect = node.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const style = window.getComputedStyle(node);
+    return Boolean(style) && style.display !== "none" && style.visibility !== "hidden";
+  };
+  const buttons = Array.from(document.querySelectorAll("header button")).filter(isVisible);
+  const textOf = (node) => String(node.innerText || node.textContent || "").replace(/\s+/g, " ").trim();
+  const login = buttons.find((node) => /^(登入|會員登入|login|log in|sign in)$/i.test(textOf(node)));
+  if (!login) {
+    // Logged in, the same spot shows a person icon with the member's name (never read out here).
+    return { status: buttons.some((node) => node.querySelector("svg.lucide-user")) ? "logged_in" : "unknown" };
+  }
+  const rect = login.getBoundingClientRect();
+  const x = rect.left + rect.width / 2;
+  const y = rect.top + rect.height / 2;
+  const top = document.elementFromPoint(x, y);
+  if (!top || !login.contains(top)) return { status: "covered" };
+  return { status: "logged_out", x, y };
+})()
+"""
+
+
 READ_LOGIN_SUBMIT_JS = r"""
 (() => {
   const isVisible = (node) => {
@@ -469,6 +494,9 @@ READ_LOGIN_SUBMIT_JS = r"""
   if (button.disabled || button.getAttribute("aria-disabled") === "true") {
     return { found: false, reason: "login-button-disabled" };
   }
+  // The button stays enabled before Cloudflare's human check passes; pressing then only fails.
+  const captcha = document.querySelector("input[name='cf-turnstile-response']");
+  if (captcha && !captcha.value) return { found: false, reason: "captcha-pending" };
   button.scrollIntoView({ block: "center", inline: "center" });
   const rect = button.getBoundingClientRect();
   return {
@@ -1246,7 +1274,15 @@ _AUTH_GATE_ALERT_INTERVAL_SECONDS = 60.0
 _AUTH_LOGIN_DELAY_SECONDS = 5.0
 _AUTH_LOGIN_RETRY_SECONDS = 10.0
 _AUTH_LOGIN_MAX_ATTEMPTS = 3      # more wrong tries could lock the account
+_AUTH_CAPTCHA_GRACE_SECONDS = 10.0   # the human check often passes by itself
+# Before the sale opens: if the header still says 登入, open the login box ourselves.
+_PRELOGIN_WINDOW_SECONDS = 600.0
+_PRELOGIN_RECHECK_SECONDS = 30.0
+_PRELOGIN_RETRY_SECONDS = 2.0
+_PRELOGIN_MAX_OPENS = 3
+_PRELOGIN_UNKNOWN_LIMIT = 5
 _AUTH_LOGIN_BLOCK_LABELS = {
+    "captcha-pending": "「驗證您是人類」沒有自動通過，要你點一下",
     "no-password-box": "找不到密碼欄", "password-empty": "密碼沒有自動填入",
     "no-login-button": "找不到登入按鈕", "login-button-disabled": "登入按鈕不能按（可能要先過驗證）",
 }
@@ -1800,6 +1836,12 @@ class ShowtimesTakeoverFlow:
         self._auth_login_note = ""
         self._auth_gate_needs_alert = False
         self._auth_gate_stage = ""
+        self._prelogin_next_at = 0.0
+        self._prelogin_last_status = ""
+        self._prelogin_streak = 0
+        self._prelogin_opens = 0
+        self._prelogin_confirmed = False
+        self._prelogin_warned = False
         self._ticket_rows_missing_reported = False
         self._ticket_row_missing_since = 0.0
         self._bundle_fallback_reported = ""
@@ -2040,6 +2082,59 @@ class ShowtimesTakeoverFlow:
             "請到這個任務的 Chrome 手動登入，登入後會自動繼續。"
         )
 
+    async def _prelogin_before_sale(self) -> bool:
+        """Last 10 minutes before the sale: open the login box if the header says we are logged out.
+
+        Returns True when the box was opened; _handle_auth_gate takes over from there.
+        """
+        sale_time = self._official_sale_time or self._sale_time
+        if sale_time is None:
+            return False
+        seconds_left = (sale_time - datetime.now(TAIPEI_TIMEZONE)).total_seconds()
+        now = asyncio.get_running_loop().time()
+        if not 0 < seconds_left <= _PRELOGIN_WINDOW_SECONDS or now < self._prelogin_next_at:
+            return False
+
+        payload = await self.cdp.evaluate(READ_HEADER_LOGIN_JS)
+        status = str(payload.get("status") or "unknown") if isinstance(payload, dict) else "unknown"
+        self._prelogin_streak = self._prelogin_streak + 1 if status == self._prelogin_last_status else 1
+        self._prelogin_last_status = status
+        self._prelogin_next_at = now + _PRELOGIN_RETRY_SECONDS
+
+        if status == "logged_in":
+            self._prelogin_next_at = now + _PRELOGIN_RECHECK_SECONDS
+            self._prelogin_opens = 0
+            if not self._prelogin_confirmed:
+                self._prelogin_confirmed = True
+                self._report("開賣前檢查：秀泰已登入。")
+            return False
+        if status == "unknown" and self._prelogin_streak >= _PRELOGIN_UNKNOWN_LIMIT:
+            self._warn_prelogin("看不出秀泰有沒有登入（視窗太窄時登入鈕會收進選單）")
+            return False
+        # Seen twice in a row: right after a page load the header may say 登入 for a moment.
+        if status != "logged_out" or self._prelogin_streak < 2:
+            return False
+        if self._prelogin_opens >= _PRELOGIN_MAX_OPENS:
+            self._warn_prelogin(f"已主動開啟登入視窗 {_PRELOGIN_MAX_OPENS} 次，仍未登入")
+            return False
+
+        self._prelogin_opens += 1
+        self._prelogin_confirmed = False
+        self._prelogin_streak = 0
+        self._prelogin_next_at = now + _PRELOGIN_RECHECK_SECONDS
+        self._report(f"距離開賣約 {int(seconds_left // 60)} 分 {int(seconds_left % 60)} 秒，還沒登入，主動按下登入。")
+        await self.cdp.dispatch_click(float(payload["x"]), float(payload["y"]))
+        for _ in range(15):     # let the box render before anything else touches the page
+            if self._stop_requested or (await self._read_state()).get("authGate"):
+                break
+            await asyncio.sleep(0.2)
+        return True
+
+    def _warn_prelogin(self, reason: str) -> None:
+        if not self._prelogin_warned:
+            self._prelogin_warned = True
+            self._warn(f"開賣前登入檢查：{reason}。請到這個任務的 Chrome 確認登入。")
+
     async def _press_login(self, now: float) -> None:
         """Press the login button with a real click. Never types anything, never touches the CAPTCHA."""
         payload = await self.cdp.evaluate(READ_LOGIN_SUBMIT_JS)
@@ -2048,6 +2143,8 @@ class ShowtimesTakeoverFlow:
             if reason != self._auth_login_note:      # say why once, keep checking every second
                 self._auth_login_note = reason
                 self._report(f"還不能自動按登入（{reason}）；等待中，也可以手動登入。")
+            if reason == "captcha-pending" and now - self._auth_gate_since < _AUTH_CAPTCHA_GRACE_SECONDS:
+                return
             self._alert_login_needed(now, _AUTH_LOGIN_BLOCK_LABELS.get(reason, "無法讀取登入頁"))
             return
         await self.cdp.dispatch_click(float(payload["x"]), float(payload["y"]))
@@ -3082,6 +3179,9 @@ class ShowtimesTakeoverFlow:
 
             if state == "select_events" and await self._dismiss_presale_if_present():
                 await asyncio.sleep(PRESALE_MODAL_SETTLE_SECONDS)
+                continue
+
+            if state == "select_events" and await self._prelogin_before_sale():
                 continue
 
             no_seat_action = await self._handle_no_seat_if_present()

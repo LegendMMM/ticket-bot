@@ -152,7 +152,8 @@ async def test_login_wall_alerts_only_when_auto_login_cannot_continue(monkeypatc
     assert len(warnings) == 2 and "訂票流程外" in warnings[1]
 
 
-def _login_submit(password_value: str, autofilled: bool, button_text: str, disabled: bool = False):
+def _login_submit(password_value: str, autofilled: bool, button_text: str, disabled: bool = False,
+                  captcha: str | None = None):
     import json
     import shutil
     import subprocess
@@ -170,14 +171,16 @@ const button={innerText:input.text,disabled:input.disabled,getBoundingClientRect
 const other={innerText:'忘記密碼？',getBoundingClientRect:rect,getAttribute:()=>null,scrollIntoView:()=>{}};
 const scope={querySelectorAll:()=>[other,button]};
 const box={value:input.value,matches:()=>input.autofilled,getBoundingClientRect:rect,closest:()=>scope};
-const ctx={document:{querySelectorAll:()=>[box],body:scope},
+const ctx={document:{querySelectorAll:()=>[box],body:scope,
+  querySelector:()=>input.captcha===null?null:{value:input.captcha}},
   window:{getComputedStyle:()=>({display:'block',visibility:'visible'})}};
 process.stdout.write(JSON.stringify(vm.runInNewContext(input.js,ctx)));
 """
     done = subprocess.run(
         [node, "-e", script], text=True, capture_output=True, encoding="utf-8", check=True,
         input=json.dumps({"js": flow.READ_LOGIN_SUBMIT_JS, "value": password_value,
-                          "autofilled": autofilled, "text": button_text, "disabled": disabled}))
+                          "autofilled": autofilled, "text": button_text, "disabled": disabled,
+                          "captcha": captcha}))
     return json.loads(done.stdout)
 
 
@@ -187,6 +190,8 @@ def test_login_submit_needs_a_filled_password_and_an_enabled_login_button():
     assert _login_submit("", False, "登入會員")["reason"] == "password-empty"
     assert _login_submit("secret", False, "註冊")["reason"] == "no-login-button"
     assert _login_submit("secret", False, "登入會員", disabled=True)["reason"] == "login-button-disabled"
+    assert _login_submit("secret", False, "登入會員", captcha="")["reason"] == "captcha-pending"
+    assert _login_submit("secret", False, "登入會員", captcha="token")["found"] is True
 
 
 @pytest.mark.asyncio
@@ -242,3 +247,120 @@ async def test_login_wall_presses_login_after_delay_and_gives_up_after_three(mon
     bot._auth_login_next_at = 0.0
     await bot._handle_auth_gate(gate, "select_ticket_types")
     assert len(clicks) == flow._AUTH_LOGIN_MAX_ATTEMPTS
+
+
+def _header_status(text: str, icon: str, covered: bool = False, visible: bool = True):
+    import json
+    import shutil
+    import subprocess
+
+    from ticket_bot.showtimes_takeover import flow
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required for isolated DOM regression")
+    script = """
+const vm=require('node:vm');const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const size=input.visible?1:0;
+const button={innerText:input.text,contains:(n)=>n===button,
+  getBoundingClientRect:()=>({left:800,top:10,width:90*size,height:40*size}),
+  querySelector:(q)=>q==='svg.'+input.icon?{}:null};
+const ctx={document:{querySelectorAll:()=>[button],elementFromPoint:()=>input.covered?{}:button},
+  window:{getComputedStyle:()=>({display:'block',visibility:'visible'})}};
+process.stdout.write(JSON.stringify(vm.runInNewContext(input.js,ctx)));
+"""
+    done = subprocess.run(
+        [node, "-e", script], text=True, capture_output=True, encoding="utf-8", check=True,
+        input=json.dumps({"js": flow.READ_HEADER_LOGIN_JS, "text": text, "icon": icon,
+                          "covered": covered, "visible": visible}))
+    return json.loads(done.stdout)
+
+
+def test_header_login_status():
+    assert _header_status("登入", "lucide-log-in") == {"status": "logged_out", "x": 845, "y": 30}
+    assert _header_status("登入", "lucide-log-in", covered=True) == {"status": "covered"}
+    assert _header_status("王小明", "lucide-user") == {"status": "logged_in"}       # name not returned
+    assert _header_status("登入", "lucide-log-in", visible=False) == {"status": "unknown"}
+
+
+def _prelogin_bot(monkeypatch, seconds_left):
+    from datetime import datetime, timedelta
+
+    bot = ShowtimesTakeoverFlow(AppConfig(), EventConfig(
+        name="ShowTimes prelogin", platform="showtimes", url="", ticket_count=1))
+    if seconds_left is not None:
+        bot._sale_time = datetime.now(flow_module.TAIPEI_TIMEZONE) + timedelta(seconds=seconds_left)
+    bot.header = {"status": "logged_out", "x": 5, "y": 6}
+    bot.clicks, bot.warnings, bot.reads = [], [], 0
+    bot._warning_callback = bot.warnings.append
+
+    async def no_wait(_seconds):
+        pass
+
+    async def fake_evaluate(expression):
+        if expression == flow_module.READ_HEADER_LOGIN_JS:
+            bot.reads += 1
+            return bot.header
+        return {"state": "select_events", "url": "", "authGate": True}
+
+    async def fake_click(x, y):
+        bot.clicks.append((x, y))
+
+    async def check():
+        bot._prelogin_next_at = 0.0
+        return await bot._prelogin_before_sale()
+
+    monkeypatch.setattr(flow_module.asyncio, "sleep", no_wait)
+    monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
+    monkeypatch.setattr(bot.cdp, "dispatch_click", fake_click)
+    bot.check = check
+    return bot
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seconds_left", [None, 660, -5])
+async def test_prelogin_only_inside_the_last_ten_minutes(monkeypatch, seconds_left):
+    bot = _prelogin_bot(monkeypatch, seconds_left)
+    for _ in range(3):
+        assert await bot.check() is False
+    assert bot.reads == 0 and not bot.clicks
+
+
+@pytest.mark.asyncio
+async def test_prelogin_opens_login_box_and_stops_after_three(monkeypatch):
+    bot = _prelogin_bot(monkeypatch, 590)
+    assert await bot.check() is False                    # first sighting may be a page still loading
+    assert await bot.check() is True
+    assert bot.clicks == [(5.0, 6.0)]
+    for _ in range(10):
+        await bot.check()
+    assert len(bot.clicks) == flow_module._PRELOGIN_MAX_OPENS
+    assert len(bot.warnings) == 1
+
+
+@pytest.mark.asyncio
+async def test_prelogin_leaves_a_logged_in_page_alone(monkeypatch):
+    bot = _prelogin_bot(monkeypatch, 300)
+    bot.header = {"status": "logged_in"}
+    for _ in range(3):
+        assert await bot.check() is False
+    assert not bot.clicks and not bot.warnings
+    assert await bot._prelogin_before_sale() is False
+    assert bot.reads == 3                                # not re-read on every refresh loop
+
+
+@pytest.mark.asyncio
+async def test_pending_human_check_waits_then_alerts_without_clicking(monkeypatch):
+    bot = _prelogin_bot(monkeypatch, 300)
+
+    async def pending(_expression):
+        return {"found": False, "reason": "captcha-pending"}
+    monkeypatch.setattr(bot.cdp, "evaluate", pending)
+    gate = {"authGate": True}
+    await bot._handle_auth_gate(gate, "select_events")
+    bot._auth_login_next_at = 0.0
+    await bot._handle_auth_gate(gate, "select_events")
+    assert not bot.warnings                              # it often passes by itself
+    bot._auth_gate_since -= flow_module._AUTH_CAPTCHA_GRACE_SECONDS
+    await bot._handle_auth_gate(gate, "select_events")
+    assert len(bot.warnings) == 1 and "驗證您是人類" in bot.warnings[0] and not bot.clicks
