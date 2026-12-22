@@ -443,6 +443,44 @@ READ_AUTH_GATE_JS = """
 """
 
 
+READ_LOGIN_SUBMIT_JS = r"""
+(() => {
+  const isVisible = (node) => {
+    if (!node) return false;
+    const rect = node.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const style = window.getComputedStyle(node);
+    return Boolean(style) && style.display !== "none" && style.visibility !== "hidden";
+  };
+  const password = Array.from(document.querySelectorAll("input[type='password']")).find(isVisible);
+  if (!password) return { found: false, reason: "no-password-box" };
+  let autofilled = false;
+  try { autofilled = password.matches(":-webkit-autofill"); } catch (_error) { autofilled = false; }
+  // Chrome hides an autofilled value from scripts until a real click, so accept either sign.
+  if (!password.value && !autofilled) return { found: false, reason: "password-empty" };
+  const scope = password.closest("form,[role='dialog'],.modal,[class*='dialog'],[class*='modal']")
+    || document.body;
+  const textOf = (node) => String(node.innerText || node.textContent || node.value || "")
+    .replace(/\s+/g, " ").trim();
+  const button = Array.from(scope.querySelectorAll("button,input[type='submit'],[role='button']"))
+    .filter(isVisible)
+    .find((node) => /^(登入會員|會員登入|登入|登錄|log ?in|sign ?in)$/i.test(textOf(node)));
+  if (!button) return { found: false, reason: "no-login-button" };
+  if (button.disabled || button.getAttribute("aria-disabled") === "true") {
+    return { found: false, reason: "login-button-disabled" };
+  }
+  button.scrollIntoView({ block: "center", inline: "center" });
+  const rect = button.getBoundingClientRect();
+  return {
+    found: true,
+    label: textOf(button),
+    x: rect.left + rect.width / 2,
+    y: rect.top + rect.height / 2,
+  };
+})()
+"""
+
+
 READ_PRESALE_CLOSE_BUTTON_JS = r"""
 (() => {
   const pathname = String(location.pathname || "");
@@ -1204,6 +1242,14 @@ _BUNDLE_FALLBACK_SETTLE_SECONDS = 0.25
 _CONCESSIONS_SETTLE_SECONDS = 5.0
 # Do not repeat the login-wall Discord alert more often than this.
 _AUTH_GATE_ALERT_INTERVAL_SECONDS = 60.0
+# Login wall with the password already filled in by Chrome: wait, then press 登入.
+_AUTH_LOGIN_DELAY_SECONDS = 5.0
+_AUTH_LOGIN_RETRY_SECONDS = 10.0
+_AUTH_LOGIN_MAX_ATTEMPTS = 3      # more wrong tries could lock the account
+_AUTH_LOGIN_BLOCK_LABELS = {
+    "no-password-box": "找不到密碼欄", "password-empty": "密碼沒有自動填入",
+    "no-login-button": "找不到登入按鈕", "login-button-disabled": "登入按鈕不能按（可能要先過驗證）",
+}
 _AUTH_GATE_STAGE_LABELS = {
     "select_events": "場次頁", "select_ticket_types": "票種頁", "select_seats": "選位頁",
     "select_concessions": "加購頁",
@@ -1748,6 +1794,12 @@ class ShowtimesTakeoverFlow:
         self._auth_gate_reported = False
         self._auth_gate_active = False
         self._auth_gate_alerted_at = 0.0
+        self._auth_gate_since = 0.0
+        self._auth_login_attempts = 0
+        self._auth_login_next_at = 0.0
+        self._auth_login_note = ""
+        self._auth_gate_needs_alert = False
+        self._auth_gate_stage = ""
         self._ticket_rows_missing_reported = False
         self._ticket_row_missing_since = 0.0
         self._bundle_fallback_reported = ""
@@ -1947,7 +1999,7 @@ class ShowtimesTakeoverFlow:
         return js_state or "unknown"
 
     async def _handle_auth_gate(self, info: dict[str, Any], state: str) -> bool:
-        """Login wall at any stage: alert on Discord once, then wait for the user."""
+        """Login wall at any stage: press 登入 automatically; alert on Discord only if that fails."""
         if not info.get("authGate"):
             if self._auth_gate_active:
                 self._auth_gate_active = False
@@ -1956,16 +2008,56 @@ class ShowtimesTakeoverFlow:
         now = asyncio.get_running_loop().time()
         if not self._auth_gate_active:
             self._auth_gate_active = True
+            self._auth_gate_since = now
+            self._auth_login_attempts = 0
+            self._auth_login_next_at = now + _AUTH_LOGIN_DELAY_SECONDS
+            self._auth_login_note = ""
+            self._auth_gate_needs_alert = True
             stage = _AUTH_GATE_STAGE_LABELS.get(state, "訂票流程外的頁面")
-            message = f"撞到秀泰登入頁（{stage}）。請到這個任務的 Chrome 完成登入，登入後會自動繼續。"
-            if (not self._auth_gate_alerted_at
-                    or now - self._auth_gate_alerted_at >= _AUTH_GATE_ALERT_INTERVAL_SECONDS):
-                self._auth_gate_alerted_at = now
-                self._warn(message)       # goes to Discord
-            else:
-                self._report(message)     # just alerted: log only
+            self._auth_gate_stage = stage
+            self._report(
+                f"撞到秀泰登入頁（{stage}）。密碼已填好的話，{_AUTH_LOGIN_DELAY_SECONDS:g} 秒後會自動按登入。"
+            )
+        elif now >= self._auth_login_next_at:
+            if self._auth_login_attempts < _AUTH_LOGIN_MAX_ATTEMPTS:
+                await self._press_login(now)
+            else:       # the last press also had its full wait, and the wall is still here
+                self._alert_login_needed(now, f"已自動按 {_AUTH_LOGIN_MAX_ATTEMPTS} 次登入仍未成功，不再自動按")
         await asyncio.sleep(1.0)
         return True
+
+    def _alert_login_needed(self, now: float, reason: str) -> None:
+        """Auto-login cannot get past this wall: tell the user, once per wall."""
+        if not self._auth_gate_needs_alert:
+            return
+        if (self._auth_gate_alerted_at
+                and now - self._auth_gate_alerted_at < _AUTH_GATE_ALERT_INTERVAL_SECONDS):
+            return      # alerted moments ago; sent later if the wall is still here
+        self._auth_gate_needs_alert = False
+        self._auth_gate_alerted_at = now
+        self._warn(
+            f"秀泰自動登入失敗（{self._auth_gate_stage}）：{reason}。"
+            "請到這個任務的 Chrome 手動登入，登入後會自動繼續。"
+        )
+
+    async def _press_login(self, now: float) -> None:
+        """Press the login button with a real click. Never types anything, never touches the CAPTCHA."""
+        payload = await self.cdp.evaluate(READ_LOGIN_SUBMIT_JS)
+        if not isinstance(payload, dict) or not payload.get("found"):
+            reason = str(payload.get("reason") or "") if isinstance(payload, dict) else "unreadable"
+            if reason != self._auth_login_note:      # say why once, keep checking every second
+                self._auth_login_note = reason
+                self._report(f"還不能自動按登入（{reason}）；等待中，也可以手動登入。")
+            self._alert_login_needed(now, _AUTH_LOGIN_BLOCK_LABELS.get(reason, "無法讀取登入頁"))
+            return
+        await self.cdp.dispatch_click(float(payload["x"]), float(payload["y"]))
+        self._auth_login_attempts += 1
+        self._auth_login_next_at = now + _AUTH_LOGIN_RETRY_SECONDS
+        self._auth_login_note = ""
+        self._report(
+            f"已自動按下「{payload.get('label') or '登入'}」"
+            f"（第 {self._auth_login_attempts}/{_AUTH_LOGIN_MAX_ATTEMPTS} 次）。"
+        )
 
     async def _read_state(self) -> dict[str, Any]:
         payload = await self.cdp.evaluate(READ_PAGE_STATE_JS)
