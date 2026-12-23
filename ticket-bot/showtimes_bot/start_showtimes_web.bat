@@ -9,11 +9,8 @@ if errorlevel 1 (
 )
 
 if not exist "showtimes_bot\config.yaml" (
-  echo Missing showtimes_bot\config.yaml
-  echo Copy showtimes_bot\config.example.yaml to showtimes_bot\config.yaml first.
-  pause
-  popd
-  exit /b 1
+  copy /Y "showtimes_bot\config.example.yaml" "showtimes_bot\config.yaml" >nul
+  echo Created showtimes_bot\config.yaml from the example.
 )
 
 set "PYTHON_EXE=.venv\Scripts\python.exe"

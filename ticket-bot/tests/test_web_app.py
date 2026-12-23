@@ -6,6 +6,16 @@ from ticket_bot.config import AppConfig
 from ticket_bot.web import app as web_app
 
 
+def test_api_theaters_returns_intact_linkou_and_taoyuan_names(tmp_path):
+    client = web_app.create_app(str(tmp_path / "config.yaml")).test_client()
+
+    theaters = {item["code"]: item["name"] for item in client.get("/api/theaters").get_json()}
+
+    assert theaters["LK"] == "林口威秀"
+    assert theaters["TY"] == "桃園威秀"
+    assert all("\ufffd" not in name for name in theaters.values())
+
+
 def test_extract_takeover_settings_supports_generic_keys():
     settings = web_app._extract_takeover_settings(
         {

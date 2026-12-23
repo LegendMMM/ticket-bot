@@ -286,6 +286,20 @@ def test_runtime_setup_exception_sends_discord_failure_notification(monkeypatch,
     assert app.bot_state["status"] == "error"
 
 
+def test_missing_config_is_created_from_example_before_start(monkeypatch, tmp_path):
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: False)
+    config_path = tmp_path / "config.yaml"
+    app = web_app.create_app(str(config_path))
+    app.config["TESTING"] = True
+
+    assert config_path.exists()
+    response = app.test_client().post("/api/start", json={})
+
+    assert response.status_code == 400
+    assert "Config not found" not in response.get_json()["error"]
+    assert "9333" in response.get_json()["error"]
+
+
 def test_closed_chrome_port_sends_discord_failure_notification(monkeypatch, tmp_path):
     notifications = []
 

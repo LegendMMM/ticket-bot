@@ -87,6 +87,26 @@ def test_each_cinema_serves_its_own_settings_panel(client):
     assert not seen["v"] & seen["s"] and not (seen["v"] | seen["s"]) & shell      # id 不能撞名
 
 
+def test_vieshow_theater_list_keeps_linkou_and_taoyuan_names(client):
+    theaters = client.get("/v/api/theaters").get_json()
+    names = {item["code"]: item["name"] for item in theaters}
+    assert names["LK"] == "林口威秀"
+    assert names["TY"] == "桃園威秀"
+    board = {bot["key"]: bot for bot in client.get("/api/bots").get_json()["bots"]}
+    assert board["v"]["panel_data"]["theaters"]["LK"] == "林口威秀"
+    assert board["v"]["panel_data"]["theaters"]["TY"] == "桃園威秀"
+
+
+def test_showtimes_start_creates_missing_config_instead_of_failing(client, monkeypatch):
+    from showtimes_bot import web_app as showtimes_web
+
+    monkeypatch.setattr(showtimes_web, "_is_local_port_open", lambda _port: False)
+    response = client.post("/api/bots/s/jobs/default/start", json={"ticket_count": 1})
+    assert response.status_code == 400
+    assert "Config not found" not in response.get_json()["error"]
+    assert "9333" in response.get_json()["error"]
+
+
 def test_task_list_merges_every_cinema(client):
     jobs = client.get("/api/jobs").get_json()["jobs"]
     assert [(job["uid"], job["platform"]) for job in jobs] == [("v:default", "v"), ("s:default", "s"), ("m:default", "m")]
