@@ -13,7 +13,6 @@
     const SHOWTIME_HINT = "先登入並停在目標場次頁再按「抓場次」。開始前會重新核對，不會改搶其他場。";
     const FIELDS = ["page_url_substring", "event_name", "seat_selection_mode", "seat_anchor", "skip_concessions", "sale_time", "ticket_fallback_index", "seat_url_fallback"];
     const TIMING = {
-      presale_far_retry_seconds: 1, presale_near_retry_seconds: 0.2, presale_rush_retry_seconds: 0.05,
       seat_release_retry_seconds: 0.2, seat_stale_refresh_seconds: 1, event_restore_retry_seconds: 2,
       ticket_status_scan_seconds: 0.2, ticket_next_retry_seconds: 30, concessions_next_retry_seconds: 45,
       cdp_recovery_delay_seconds: 1,

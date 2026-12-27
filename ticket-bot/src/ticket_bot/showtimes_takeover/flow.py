@@ -28,18 +28,30 @@ logger = logging.getLogger(__name__)
 TAIPEI_TIMEZONE = timezone(timedelta(hours=8), name="Asia/Taipei")
 
 
-PRESALE_FAR_RETRY_SECONDS = 1.0
-PRESALE_NEAR_RETRY_SECONDS = 0.2
-PRESALE_RUSH_RETRY_SECONDS = 0.05
-PRESALE_NEAR_WINDOW_SECONDS = 30.0
-PRESALE_RUSH_WINDOW_SECONDS = 3.0
+# Longest single sleep before the sale, so stop requests and login checks still run.
+PRESALE_WAIT_STEP_SECONDS = 1.0
+# The page compares its own clock with the opening time; click just after it, never before.
+SALE_OPEN_MARGIN_SECONDS = 0.005
+# The site refused a click without saying when the sale opens: ask again this often.
+PRESALE_UNKNOWN_RETRY_SECONDS = 1.0
 PRESALE_MODAL_SETTLE_SECONDS = 0.03
 SEAT_RELEASE_RETRY_SECONDS = 0.2
 SEAT_STALE_REFRESH_SECONDS = 1.0
 EVENT_RESTORE_RETRY_SECONDS = 2.0
+EVENT_RESTORE_SCAN_SECONDS = 0.05
 SHOWTIME_RETRY_DELAY_SECONDS = SEAT_RELEASE_RETRY_SECONDS
 CDP_RECOVERY_DELAY_SECONDS = 1.0
 CDP_MAX_RECOVERY_ATTEMPTS = 3
+# Stalls further apart than this are separate problems and get a fresh set of attempts.
+CDP_RECOVERY_RESET_SECONDS = 60.0
+# The site is still working on a request: only look, and tell the user after this long.
+PROCESSING_SCAN_SECONDS = 0.2
+WAIT_NOTICE_SECONDS = 60.0
+# Pause after the site itself reported a failed connection: 1, 2, 4, then 5 seconds.
+CONNECTION_RETRY_MAX_SECONDS = 5.0
+# The seat page forgot how many tickets were ordered (its counter says "1 / 0").
+TICKET_COUNT_LOST_GRACE_SECONDS = 1.0
+TICKET_COUNT_LOST_RETRY_SECONDS = 5.0
 TICKET_NEXT_RETRY_SECONDS = 30.0
 CONCESSIONS_NEXT_RETRY_SECONDS = 45.0
 CONFIRM_ORDER_STABILITY_SECONDS = 3.0
@@ -48,6 +60,19 @@ RECOVERABLE_CDP_ERRORS = (CDPError, EOFError, ConnectionError, asyncio.Incomplet
 
 
 SHOWTIMES_TICKETING_URL = "https://www.showtimes.com.tw/ticketing"
+
+
+# A dismissed dialog stays in the DOM while it fades out (forever in a window that
+# draws no frames). It is not a new message and must never be read as one.
+_CLOSING_DIALOG_JS = """const closing = (node) => {
+    const holder = node.closest ? node.closest("[data-state]") : null;
+    const own = node.getAttribute("data-state") || (holder && holder.getAttribute("data-state"));
+    if (own) return own === "closed";
+    // A wrapper around the dialog: closing when what it holds is closing.
+    const inner = Array.from(node.querySelectorAll ? node.querySelectorAll("[data-state]") : [])
+      .map((child) => child.getAttribute("data-state"));
+    return inner.includes("closed") && !inner.includes("open");
+  };"""
 
 
 READ_PAGE_STATE_JS = """
@@ -526,8 +551,9 @@ READ_PRESALE_CLOSE_BUTTON_JS = r"""
   };
   const presalePattern = /(\u5c1a\u672a\u958b\u653e\u552e\u7968|\u5c1a\u672a\u958b\u653e\u8cfc\u7968|\u5c1a\u672a\u958b\u8ce3|\u672a\u958b\u653e\u552e\u7968|\u5f8c\u518d\u5617\u8a66\u8a02\u7968)/i;
   const dialogSelectors = ".swal2-popup,.swal2-container,.modal.show,[role='dialog'],.ui-dialog,[class*='popup'],[class*='dialog']";
+  __CLOSING_DIALOG__
   const scope = Array.from(document.querySelectorAll(dialogSelectors))
-    .find((node) => isVisible(node) && presalePattern.test(textOf(node)));
+    .find((node) => isVisible(node) && !closing(node) && presalePattern.test(textOf(node)));
   if (!scope) return null;
   const message = textOf(scope);
   const button = Array.from(scope.querySelectorAll("button,a,[role='button']")).find((node) => {
@@ -545,7 +571,7 @@ READ_PRESALE_CLOSE_BUTTON_JS = r"""
     saleTime: match ? `${match[1]}/${match[2]}/${match[3]} ${match[4]}:${match[5]}` : "",
   };
 })()
-"""
+""".replace("__CLOSING_DIALOG__", _CLOSING_DIALOG_JS)
 
 
 READ_SEAT_STATUS_JS = """
@@ -663,6 +689,12 @@ READ_SEAT_MAP_JS = """
     if (!requiredFromPage || required < requiredFromPage) requiredFromPage = required;
   }
 
+  // The counter reads "1 / 2"; "1 / 0" means the page lost the ordered ticket count,
+  // and then every seat click only replaces the previous one. Hidden on narrow windows,
+  // so read textContent.
+  const ticketCountLost = Array.from(document.querySelectorAll("span"))
+    .some((node) => /^\\d{1,2}\\s*\\/\\s*0$/.test(String(node.textContent || "").trim()));
+
   const skeletonVisible = Array.from(document.querySelectorAll('[data-slot="skeleton"]'))
     .some(isVisible);
   const mapChromeReady = ["可選", "已選", "已售出", "銀幕"]
@@ -677,6 +709,7 @@ READ_SEAT_MAP_JS = """
     pageHeading: textOf(document.querySelector('h1') || document.querySelector('h2')).slice(0, 200),
     selectedCount: seats.filter((seat) => seat.selected).length,
     requiredFromPage,
+    ticketCountLost,
     seats,
   };
 })()
@@ -702,16 +735,7 @@ CLICK_SEAT_ERROR_DIALOG_JS = """
   const scopes = Array.from(document.querySelectorAll(
     ".swal2-popup,.swal2-container,.modal.show,[role='dialog'],[class*='dialog']"
   )).filter((node) => isVisible(node) && failure.test(textOf(node)));
-  // A dismissed dialog stays in the DOM while it animates out; it is not a new failure.
-  const closing = (node) => {
-    const holder = node.closest ? node.closest("[data-state]") : null;
-    const own = node.getAttribute("data-state") || (holder && holder.getAttribute("data-state"));
-    if (own) return own === "closed";
-    // A wrapper around the dialog: closing when what it holds is closing.
-    const inner = Array.from(node.querySelectorAll ? node.querySelectorAll("[data-state]") : [])
-      .map((child) => child.getAttribute("data-state"));
-    return inner.includes("closed") && !inner.includes("open");
-  };
+  __CLOSING_DIALOG__
   if (scopes.length && scopes.every(closing)) return { dismissed: false, closing: true };
   for (const scope of scopes) {
     if (closing(scope)) continue;
@@ -730,7 +754,7 @@ CLICK_SEAT_ERROR_DIALOG_JS = """
   }
   return null;
 })()
-"""
+""".replace("__CLOSING_DIALOG__", _CLOSING_DIALOG_JS)
 
 
 CLICK_ONE_SEAT_JS_TEMPLATE = """
@@ -847,7 +871,9 @@ READ_POPUP_CONFIRM_BUTTON_JS = """
   const exclude = /(\\u53d6\\u6d88|\\u8fd4\\u56de|\\u95dc\\u9589|cancel|close|back)/i;
   const seatFailure = /(座位保留失敗|請試選取別的座位|之間不可留空|seat.+failed|select.+other.+seat)/i;
   const dialogSelectors = ".swal2-popup,.swal2-container,.modal.show,[role='dialog'],.ui-dialog,[class*='popup'],[class*='dialog']";
-  const scopes = Array.from(document.querySelectorAll(dialogSelectors)).filter(isVisible);
+  __CLOSING_DIALOG__
+  const scopes = Array.from(document.querySelectorAll(dialogSelectors))
+    .filter((node) => isVisible(node) && !closing(node));
   let best = null;
   for (const scope of scopes) {
     if (seatFailure.test(textOf(scope))) continue;
@@ -872,7 +898,7 @@ READ_POPUP_CONFIRM_BUTTON_JS = """
   best.node.click();
   return { clicked: true, label: best.label };
 })()
-"""
+""".replace("__CLOSING_DIALOG__", _CLOSING_DIALOG_JS)
 
 
 READ_NO_SEAT_OK_BUTTON_JS = """
@@ -898,8 +924,9 @@ READ_NO_SEAT_OK_BUTTON_JS = """
   };
   const noSeatPattern = /(\\u5ea7\\u4f4d\\u5df2\\u6eff|\\u5df2\\u6eff\\u5ea7|\\u5ea7\\u4f4d\\u6578\\u4e0d\\u8db3|\\u53ef\\u9078\\u64c7\\u7684\\u5ea7\\u4f4d\\u6578\\u4e0d\\u8db3|\\u7121\\u53ef\\u7528\\u5ea7\\u4f4d|\\u6c92\\u6709\\u53ef\\u7528\\u5ea7\\u4f4d|\\u76ee\\u524d\\u6c92\\u6709\\u53ef\\u9078\\u5ea7\\u4f4d|\\u66ab\\u6642\\u9396\\u5b9a|\\u672c\\u5834\\u6b21\\u5df2\\u552e\\u5b8c|\\u8ca9\\u552e\\u5b8c\\u7562|\\u8ca9\\u8ce3\\u5b8c\\u7562|\\u91cd\\u65b0\\u9078\\u53d6\\u7968\\u7a2e|\\u8acb\\u9078\\u64c7\\u5176\\u4ed6\\u5834\\u6b21|sold out|fully booked|not enough seats?|insufficient seats?|no seats? available)/i;
   const dialogSelectors = ".swal2-popup,.swal2-container,.modal.show,[role='dialog'],.ui-dialog,[class*='popup'],[class*='dialog']";
+  __CLOSING_DIALOG__
   const scope = Array.from(document.querySelectorAll(dialogSelectors))
-    .find((node) => isVisible(node) && noSeatPattern.test(textOf(node)));
+    .find((node) => isVisible(node) && !closing(node) && noSeatPattern.test(textOf(node)));
   if (!scope) return null;
 
   const message = textOf(scope);
@@ -960,6 +987,56 @@ READ_NO_SEAT_OK_BUTTON_JS = """
     label: best.label,
     message,
   };
+})()
+""".replace("__CLOSING_DIALOG__", _CLOSING_DIALOG_JS)
+
+
+# One look at any cart page: is a request still running, or did the site say it failed?
+# The wait layer (「建立訂單中」「保留座位中」「確認價格中」) stays in the DOM; when idle it
+# has no text and is switched off with classes, which also holds in a covered window.
+READ_SITE_STATUS_JS = r"""
+(() => {
+  const path = String(location.pathname || "");
+  if (!/^\/ticketing\/cart(?:\/|$)/i.test(path) || /\/confirmOrder/i.test(path)) return null;
+  const text = n => String(n?.innerText || n?.textContent || "").replace(/\s+/g, " ").trim();
+  for (const layer of document.querySelectorAll(".fixed")) {
+    const off = layer.classList.contains("pointer-events-none") || layer.classList.contains("opacity-0");
+    const message = String(layer.textContent || "").replace(/\s+/g, " ").trim();
+    if (off || !message) continue;
+    if (layer.querySelector("[role='status'][aria-label='Loading']")
+        || /^(?:建立訂單中|保留座位中|確認價格中|處理中，請稍候)/.test(message))
+      return {busy: true, message: message.slice(0, 40)};
+  }
+  const visible = n => {
+    const r = n.getBoundingClientRect(), s = getComputedStyle(n);
+    return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
+  };
+  __CLOSING_DIALOG__
+  const failed = /網路連線失敗|連線逾時|系統忙碌|確認價格失敗|無法取得座位圖/;
+  const scope = [...document.querySelectorAll("[role='dialog'],[role='alertdialog']")]
+    .find(n => visible(n) && !closing(n) && failed.test(text(n)));
+  if (!scope) return {busy: false};
+  const button = [...scope.querySelectorAll("button")]
+    .find(n => visible(n) && !n.disabled && /^(?:關閉|確定|知道了|OK|Close)$/i.test(text(n)));
+  if (!button) return {busy: false};
+  const message = (text(scope).match(failed) || [""])[0];
+  button.click();
+  return {busy: false, failed: true, message};
+})()
+""".replace("__CLOSING_DIALOG__", _CLOSING_DIALOG_JS)
+
+
+# Move inside the cart without a full reload when the browser history allows it.
+CART_BACK_JS_TEMPLATE = r"""
+(() => {
+  const target = __TARGET_PATH__, back = __USE_HISTORY__;
+  if (!/^\/ticketing\/cart(?:\/selectSeats)?\/?$/i.test(location.pathname)) return {scheduled: false};
+  if (!/^\/ticketing\/cart\/(?:selectTicketTypes\/\d+|selectSeats)\/?$/i.test(target)) return {scheduled: false};
+  queueMicrotask(() => {
+    window.onbeforeunload = null;
+    if (back && history.length > 1) history.back(); else location.assign(target);
+  });
+  return {scheduled: true};
 })()
 """
 
@@ -1038,8 +1115,9 @@ DISMISS_SEAT_NOT_RESERVED_JS = r"""
     const r = n.getBoundingClientRect(), s = getComputedStyle(n);
     return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
   };
+  __CLOSING_DIALOG__
   const scope = [...document.querySelectorAll("[role='dialog'],[role='alertdialog'],.swal2-popup,.modal.show")]
-    .find(n => visible(n) && /座位尚未保留成功|請重新選位/.test(text(n)));
+    .find(n => visible(n) && !closing(n) && /座位尚未保留成功|請重新選位/.test(text(n)));
   if (!scope) return null;
   const button = [...scope.querySelectorAll("button")]
     .find(n => visible(n) && !n.disabled && /^(關閉|確定|知道了|重新選位|OK|Close)$/i.test(text(n)));
@@ -1047,7 +1125,7 @@ DISMISS_SEAT_NOT_RESERVED_JS = r"""
   button.click();
   return {dismissed: true, message: text(scope).slice(0, 80)};
 })()
-"""
+""".replace("__CLOSING_DIALOG__", _CLOSING_DIALOG_JS)
 
 RETURN_TO_SEATS_JS = r"""
 (() => {
@@ -1070,7 +1148,8 @@ SKIP_CONCESSIONS_JS = r"""
     return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
   };
   const dialogs = ".swal2-popup,.modal.show,[role='dialog'],.ui-dialog,[class*='popup'],[class*='dialog']";
-  const dialog = [...document.querySelectorAll(dialogs)].find(visible);
+  __CLOSING_DIALOG__
+  const dialog = [...document.querySelectorAll(dialogs)].find(n => visible(n) && !closing(n));
   if (dialog)
     return {clicked: false, reason: "concession-dialog",
             detail: (text(dialog) || String(dialog.className || dialog.tagName)).slice(0, 120)};
@@ -1108,7 +1187,7 @@ SKIP_CONCESSIONS_JS = r"""
   candidates[0].click();
   return {clicked: true, label: text(candidates[0])};
 })()
-"""
+""".replace("__CLOSING_DIALOG__", _CLOSING_DIALOG_JS)
 
 
 READ_NEXT_BUTTON_JS = """
@@ -1166,6 +1245,10 @@ _SALE_TIME_FORMATS = (
 _SALE_TIME_MESSAGE_RE = re.compile(
     r"(20\d{2})[/-](\d{1,2})[/-](\d{1,2})\s+(\d{1,2}):(\d{2})"
 )
+_TICKET_PAGE_PATH_RE = re.compile(r"^/ticketing/cart/selectTicketTypes/\d+/?$", re.IGNORECASE)
+# The request itself failed; says nothing about the seats it was for.
+_CONNECTION_FAILURE_RE = re.compile(r"網路連線失敗|連線逾時|系統忙碌")
+_CART_STATES = frozenset({"select_ticket_types", "select_seats", "select_concessions"})
 _SELECT_EVENTS_PATH_RE = re.compile(
     r"^/ticketing/selectEvents/\d+/\d+/?$",
     re.IGNORECASE,
@@ -1252,6 +1335,28 @@ def _navigate_to_event_js(target_url: str) -> str:
         "__TARGET_URL__",
         json.dumps(str(target_url), ensure_ascii=True),
     )
+
+
+def _cart_back_js(target_path: str, *, use_history: bool) -> str:
+    return CART_BACK_JS_TEMPLATE.replace(
+        "__TARGET_PATH__", json.dumps(str(target_path), ensure_ascii=True),
+    ).replace("__USE_HISTORY__", json.dumps(bool(use_history)))
+
+
+def _ticket_page_path(raw: str) -> str:
+    try:
+        path = urlparse(str(raw or "")).path
+    except ValueError:
+        return ""
+    return path if _TICKET_PAGE_PATH_RE.fullmatch(path) else ""
+
+
+def _is_cart_root_url(raw: str) -> bool:
+    """/ticketing/cart itself: an empty page the site drops to when the seat map fails to load."""
+    try:
+        return urlparse(str(raw or "")).path.rstrip("/").lower() == "/ticketing/cart"
+    except ValueError:
+        return False
 
 
 def _contains_any(text: str, keywords: list[str]) -> bool:
@@ -1851,6 +1956,15 @@ class ShowtimesTakeoverFlow:
         self._ticket_next_inflight = False
         self._ticket_next_started_at = 0.0
         self._ticket_popup_confirmed = False
+        self._ticket_target_identity = ""
+        self._ticket_page_path = ""
+        self._ticket_count_lost_since = 0.0
+        self._ticket_count_lost_tried_at = 0.0
+        self._ticket_count_lost_tries = 0
+        self._connection_failures = 0
+        self._waiting_for = ""
+        self._waiting_since = 0.0
+        self._waiting_noticed = False
         # Opt-in only: off unless the panel switch (config) or SHOWTIMES_SEAT_URL_FALLBACK=1 enables it.
         self._seat_url_fallback_enabled = (
             bool(getattr(config.showtimes, "seat_url_fallback", False))
@@ -1868,6 +1982,9 @@ class ShowtimesTakeoverFlow:
         self._sale_time = _parse_sale_time(event.sale_time)
         self._invalid_sale_time = bool(str(event.sale_time or "").strip()) and self._sale_time is None
         self._official_sale_time: datetime | None = None
+        # The site refused a click but its message carried no opening time.
+        self._sale_refused_without_time = False
+        self._sale_time_probed = False
         self._last_presale_message = ""
         self._target_event_url = ""
         self._event_restore_pending = False
@@ -2211,25 +2328,39 @@ class ShowtimesTakeoverFlow:
             await asyncio.sleep(0.03)
 
     async def _wait_for_sale_window(self) -> bool:
+        """Hold the showtime click until the opening second. True: click now.
+
+        The first click asks the site: it either goes straight in (already on
+        sale) or names the opening time. No more clicks until that moment; each
+        early one would only put another "not open yet" popup in the way.
+        """
         sale_time = self._official_sale_time or self._sale_time
-        if sale_time is None:
-            return True
+        if self._official_sale_time is None:
+            if not self._sale_time_probed:
+                return True
+            if sale_time is None:
+                if self._sale_refused_without_time:
+                    await asyncio.sleep(PRESALE_UNKNOWN_RETRY_SECONDS)
+                return True
         seconds_left = (sale_time - datetime.now(TAIPEI_TIMEZONE)).total_seconds()
         if seconds_left <= 0:
             self._last_wait_second = None
             return True
-        second = int(seconds_left)
-        if second != self._last_wait_second:
-            self._last_wait_second = second
-            self._report(f"Sale opens in about {second}s; keeping the target showtime warm.")
-        if seconds_left <= PRESALE_RUSH_WINDOW_SECONDS:
-            delay = self.timing.presale_rush_retry_seconds
-        elif seconds_left <= PRESALE_NEAR_WINDOW_SECONDS:
-            delay = self.timing.presale_near_retry_seconds
-        else:
-            delay = self.timing.presale_far_retry_seconds
-        await asyncio.sleep(delay)
-        return True
+        self._report_sale_countdown(seconds_left)
+        if seconds_left > PRESALE_WAIT_STEP_SECONDS * 1.5:
+            await asyncio.sleep(PRESALE_WAIT_STEP_SECONDS)
+            return False
+        await asyncio.sleep(seconds_left + SALE_OPEN_MARGIN_SECONDS)
+        return not self._stop_requested
+
+    def _report_sale_countdown(self, seconds_left: float) -> None:
+        """Every 5 minutes when far away, then every minute, 10 seconds, and each final second."""
+        left = int(seconds_left)
+        step = 300 if left > 600 else 60 if left > 60 else 10 if left > 10 else 1
+        mark = left // step * step
+        if mark != self._last_wait_second:
+            self._last_wait_second = mark
+            self._report(f"Sale opens in about {left}s; waiting to click at the opening second.")
 
     @staticmethod
     def _pick_showtime_option(
@@ -2297,6 +2428,7 @@ class ShowtimesTakeoverFlow:
         if not isinstance(result, dict) or not result.get("clicked"):
             self._report("Target showtime changed before the guarded click; rescanning.")
             return False
+        self._sale_time_probed = True
         self._showtime_click_attempts += 1
         if self._showtime_click_attempts == 1 or self._showtime_click_attempts % 10 == 0:
             self._report(
@@ -2497,10 +2629,12 @@ class ShowtimesTakeoverFlow:
             self._report("Another product is still selected; re-checking before submit.")
             return False
 
+        self._ticket_target_identity = target_identity
         self._report(f"Ticket quantity set: {target_identity[:24]} x {target_count}")
         return True
 
     async def _dismiss_presale_if_present(self) -> bool:
+        """Close the "not open yet" popup. True: nothing else to do this round."""
         payload = await self.cdp.evaluate(READ_PRESALE_CLOSE_BUTTON_JS)
         if not isinstance(payload, dict) or not payload.get("clicked"):
             return False
@@ -2509,6 +2643,7 @@ class ShowtimesTakeoverFlow:
         observed = _parse_sale_time(str(payload.get("saleTime") or ""))
         if observed is None:
             observed = _parse_sale_time_from_message(message)
+        self._sale_refused_without_time = observed is None
         if observed is not None:
             self._official_sale_time = observed
 
@@ -2519,8 +2654,10 @@ class ShowtimesTakeoverFlow:
                 if observed is not None
                 else ""
             )
-            self._report(f"Sale is not open yet; closed the warning and will keep retrying.{suffix}")
-        return True
+            self._report(f"Sale is not open yet; closed the warning and will click when it opens.{suffix}")
+        # Past the opening time a refusal is only a matter of moments: click again at once.
+        sale_time = self._official_sale_time or self._sale_time
+        return sale_time is None or sale_time > datetime.now(TAIPEI_TIMEZONE)
 
     def _queue_event_restore(self) -> None:
         self._event_restore_pending = True
@@ -2629,6 +2766,130 @@ class ShowtimesTakeoverFlow:
         self._event_restore_started_at = 0.0
         self._report("Seat map had no usable seats; reloading it to check newly released seats.")
         return True
+
+    def _note_waiting(self, what: str) -> None:
+        """Remember what the site is busy with; tell the user once when it takes very long."""
+        now = asyncio.get_running_loop().time()
+        if what != self._waiting_for:
+            self._waiting_for = what
+            self._waiting_since = now
+            self._waiting_noticed = False
+        elif not self._waiting_noticed and now - self._waiting_since >= WAIT_NOTICE_SECONDS:
+            self._waiting_noticed = True
+            self._warn(
+                f"秀泰{what}已超過 {WAIT_NOTICE_SECONDS:g} 秒。程式會繼續等，不重送也不重新載入，"
+                "避免重新排隊；想放棄這個視窗請手動處理。"
+            )
+
+    def _clear_waiting(self) -> None:
+        self._waiting_for = ""
+        self._waiting_noticed = False
+
+    async def _read_site_status(self) -> dict[str, Any]:
+        """Is a cart request running? Also closes a "connection failed" message, if one is open."""
+        payload = await self.cdp.evaluate(READ_SITE_STATUS_JS)
+        return payload if isinstance(payload, dict) else {}
+
+    async def _wait_for_site(self, state: str) -> bool:
+        """True when this round must not touch the page: still processing, or just failed.
+
+        A running request is only watched. Sending it again, or reloading, would
+        throw away the time it already waited.
+        """
+        if state not in _CART_STATES:
+            return False
+        status = await self._read_site_status()
+        now = asyncio.get_running_loop().time()
+        if status.get("busy"):
+            message = str(status.get("message") or "")
+            if message.startswith("建立訂單中"):
+                # Also after a reconnect: an order is on its way, whoever sent it.
+                self._ticket_next_inflight = self._ticket_popup_confirmed = True
+                self._ticket_next_started_at = now
+                if state == "select_ticket_types":
+                    await self._restore_wiped_ticket_count()
+            elif message.startswith("保留座位中"):
+                self._seat_next_inflight = True
+                self._seat_next_started_at = now
+            elif message.startswith("確認價格中"):
+                self._concessions_next_inflight = True
+                self._concessions_next_started_at = now
+            self._note_waiting(f"處理中（{message.rstrip('.…')}）")
+            await asyncio.sleep(PROCESSING_SCAN_SECONDS)
+            return True
+        if self._waiting_for.startswith("處理中"):
+            self._clear_waiting()
+        if status.get("failed"):
+            await self._pause_after_connection_failure(str(status.get("message") or ""))
+            return True
+        return False
+
+    async def _pause_after_connection_failure(self, message: str) -> None:
+        """The site gave up on this request, so sending it again later is safe."""
+        self._ticket_next_inflight = self._ticket_popup_confirmed = False
+        self._ticket_next_started_at = 0.0
+        self._seat_next_inflight = False
+        self._seat_next_started_at = 0.0
+        self._concessions_next_inflight = False
+        self._concessions_next_started_at = 0.0
+        self._concessions_wait_since = 0.0
+        delay = min(CONNECTION_RETRY_MAX_SECONDS, 2.0 ** min(self._connection_failures, 5))
+        self._connection_failures += 1
+        self._report(f"秀泰回報「{message or '連線失敗'}」，這次請求已結束；{delay:g} 秒後再試，不排除座位。")
+        deadline = asyncio.get_running_loop().time() + delay
+        while not self._stop_requested and (left := deadline - asyncio.get_running_loop().time()) > 0:
+            await asyncio.sleep(min(left, 0.5))
+
+    async def _restore_wiped_ticket_count(self) -> None:
+        """The page can empty its cart while the order is being created; put the count back.
+
+        Nothing is sent: the running order already carries the right count, but the
+        seat page reads this number and cannot hold seats when it is 0.
+        """
+        if not self._ticket_target_identity:
+            return
+        rows = list(await self.cdp.evaluate(READ_TICKET_ROWS_JS) or [])
+        row = next((r for r in rows if self._row_identity(r) == self._ticket_target_identity), None)
+        if self._row_quantity(row) != 0:
+            return
+        target = max(1, int(self.event.ticket_count or 2))
+        if await self._apply_row_quantity(row, target) == target:
+            self._report(f"票種張數被網頁清成 0，已補回 {target} 張（沒有重新送出）。")
+
+    async def _return_for_lost_ticket_count(self) -> None:
+        """Seat page with 0 ordered tickets: no seat can be held, so set the count again."""
+        now = asyncio.get_running_loop().time()
+        if not self._ticket_count_lost_since:
+            self._ticket_count_lost_since = now
+        if (now - self._ticket_count_lost_since < TICKET_COUNT_LOST_GRACE_SECONDS
+                or (self._ticket_count_lost_tries
+                    and now - self._ticket_count_lost_tried_at < TICKET_COUNT_LOST_RETRY_SECONDS)):
+            return
+        self._ticket_count_lost_tried_at = now
+        self._ticket_count_lost_tries += 1
+        if not self._ticket_page_path:
+            if self._ticket_count_lost_tries == 1:
+                self._warn("選位頁的票種張數是 0，選不了座位。請在這個視窗回票種頁重新選張數。")
+            return
+        payload = await self.cdp.evaluate(
+            _cart_back_js(self._ticket_page_path, use_history=self._ticket_count_lost_tries % 2 == 1)
+        )
+        if isinstance(payload, dict) and payload.get("scheduled"):
+            self._report("選位頁的票種張數變成 0，選不了座位；回票種頁重新設定張數。")
+
+    async def _reopen_seat_page(self) -> None:
+        """The seat map failed to load and the site left the seat page; the order still exists."""
+        await self._read_site_status()  # closes the site's error message, if any
+        use_history = self._connection_failures % 2 == 0
+        await self._pause_after_connection_failure("無法取得座位圖")
+        if self._stop_requested:
+            return
+        payload = await self.cdp.evaluate(
+            _cart_back_js("/ticketing/cart/selectSeats", use_history=use_history)
+        )
+        if isinstance(payload, dict) and payload.get("scheduled"):
+            self._report("重新打開選位頁讀座位圖；訂單沒有重送。")
+        await asyncio.sleep(0.5)
 
     async def _try_seat_url_fallback(self, current_url: str, action: str) -> bool:
         if (not self._seat_url_fallback_enabled or action != "retry-ticket"
@@ -2861,6 +3122,11 @@ class ShowtimesTakeoverFlow:
         if self._seat_next_inflight:
             failure = await self.cdp.evaluate(CLICK_SEAT_ERROR_DIALOG_JS)
             if isinstance(failure, dict) and failure.get("dismissed"):
+                lost = _CONNECTION_FAILURE_RE.search(str(failure.get("message") or ""))
+                if lost:    # the seats were never judged: keep them selected and ask again
+                    await self._pause_after_connection_failure(lost[0])
+                    return False
+                self._connection_failures = 0
                 self._seat_blacklist.update(self._seat_attempted_keys)
                 snapshot = await self.cdp.evaluate(READ_SEAT_MAP_JS)
                 if isinstance(snapshot, dict):
@@ -2904,8 +3170,14 @@ class ShowtimesTakeoverFlow:
             if not self._seat_map_loading_reported:
                 self._seat_map_loading_reported = True
                 self._report("Seat map is still loading; waiting without refreshing the page.")
+            self._note_waiting("座位圖載入")
             return False
         self._seat_map_loading_reported = False
+        if snapshot.get("ticketCountLost"):
+            await self._return_for_lost_ticket_count()
+            return False
+        self._ticket_count_lost_since = 0.0
+        self._clear_waiting()
 
         if self._seat_coordinator is not None and not self._coordinated_event_key:
             self._claim_seat_plan(seats, [])
@@ -3099,6 +3371,9 @@ class ShowtimesTakeoverFlow:
                 previous_state = self._last_state
                 self._last_state = state
                 self._report(f"State: {state}")
+                self._clear_waiting()
+                self._ticket_count_lost_since = 0.0
+                self._ticket_count_lost_tries = 0
                 self._rearm_seat_url_fallback(state)
                 if state == "select_seats":
                     self._availability_seen.clear()
@@ -3165,8 +3440,14 @@ class ShowtimesTakeoverFlow:
                 )
 
             if await self._resume_saved_event_page(state, current_url):
-                await asyncio.sleep(self.timing.presale_rush_retry_seconds)
+                await asyncio.sleep(EVENT_RESTORE_SCAN_SECONDS)
                 continue
+
+            if _is_cart_root_url(current_url):
+                await self._reopen_seat_page()
+                continue
+            if state == "select_ticket_types":
+                self._ticket_page_path = _ticket_page_path(current_url) or self._ticket_page_path
 
             if state not in {
                 "select_events",
@@ -3184,8 +3465,12 @@ class ShowtimesTakeoverFlow:
             if state == "select_events" and await self._prelogin_before_sale():
                 continue
 
+            if await self._wait_for_site(state):
+                continue
+
             no_seat_action = await self._handle_no_seat_if_present()
             if no_seat_action:
+                self._connection_failures = 0
                 self._seat_next_inflight = False
                 self._seat_next_started_at = 0.0
                 if no_seat_action in {"retry-ticket", "wait-ticket"}:
@@ -3235,8 +3520,10 @@ class ShowtimesTakeoverFlow:
                     self._ticket_next_inflight = False
                     self._ticket_next_started_at = 0.0
                     self._ticket_popup_confirmed = False
+                    # The timer restarts while the site is processing, so this is a click
+                    # that went nowhere: no wait layer, no answer, still the same page.
                     self._report(
-                        "Ticket-page next did not advance after "
+                        "Ticket-page next did not advance and the site showed no activity for "
                         f"{self.timing.ticket_next_retry_seconds:g} seconds; "
                         "retrying once it is enabled."
                     )
@@ -3261,8 +3548,10 @@ class ShowtimesTakeoverFlow:
                         if not self._ticket_rows_missing_reported:
                             self._ticket_rows_missing_reported = True
                             self._report("No ticket rows found; waiting for the page to finish loading.")
+                        self._note_waiting("票種載入")
                 if self._ticket_quantity_done:
                     self._ticket_rows_missing_reported = False
+                    self._clear_waiting()
                     if not self._ticket_next_inflight:
                         if self._seat_url_fallback_enabled:
                             context = await self.cdp.evaluate(READ_FALLBACK_CONTEXT_JS)
@@ -3303,6 +3592,30 @@ class ShowtimesTakeoverFlow:
 
         return False
 
+    async def _prepare_tab(self) -> None:
+        """Best effort: page events, and a page that keeps working while its window is covered.
+
+        A covered or minimised window counts as hidden: Chrome stops its animations
+        (closed popups never go away) and the site stops retrying failed requests.
+        """
+        for method, params in (
+            ("Page.enable", {}),
+            ("Emulation.setFocusEmulationEnabled", {"enabled": True}),
+        ):
+            try:
+                await self.cdp._send(method, params)  # noqa: SLF001
+            except RECOVERABLE_CDP_ERRORS:
+                pass
+
+    async def _reconnect(self, cdp_url: str, page_filter: str) -> None:
+        try:
+            await self.cdp.close()
+            target = await self.cdp.connect(cdp_url=cdp_url, page_url_substring=page_filter)
+            self._report(f"Reattached tab: {target.url or target.title}")
+            await self._prepare_tab()
+        except RECOVERABLE_CDP_ERRORS as exc:
+            self._report(f"CDP reconnect failed: {exc}")
+
     async def run(self) -> bool:
         takeover = self.config.showtimes.takeover
         cdp_url = self._target_websocket or takeover.resolved_cdp_url()
@@ -3320,18 +3633,20 @@ class ShowtimesTakeoverFlow:
             return False
         self._report(f"Attached tab: {target.url or target.title}")
 
-        try:
-            await self.cdp._send("Page.enable", {})  # noqa: SLF001
-        except RECOVERABLE_CDP_ERRORS:
-            pass
+        await self._prepare_tab()
 
         recovery_attempts = 0
+        last_stall = 0.0
         while not self._stop_requested:
             try:
                 return await self._run_state_machine()
             except RECOVERABLE_CDP_ERRORS as exc:
                 if self._stop_requested:
                     return False
+                now = asyncio.get_running_loop().time()
+                if last_stall and now - last_stall > CDP_RECOVERY_RESET_SECONDS:
+                    recovery_attempts = 0
+                last_stall = now
                 recovery_attempts += 1
                 if recovery_attempts > CDP_MAX_RECOVERY_ATTEMPTS:
                     self._report(
@@ -3341,24 +3656,17 @@ class ShowtimesTakeoverFlow:
                 self._report(
                     f"CDP stalled ({exc}); recovery {recovery_attempts}/{CDP_MAX_RECOVERY_ATTEMPTS}."
                 )
-                try:
-                    await self.cdp._send("Page.reload", {"ignoreCache": True})  # noqa: SLF001
-                    self._report("Reloaded the ShowTimes page after a CDP stall.")
-                except RECOVERABLE_CDP_ERRORS as reload_exc:
-                    self._report(f"Page reload failed ({reload_exc}); reconnecting to Chrome.")
+                # Reconnecting leaves the page and its running request alone. A reload
+                # gives up the place in line, so it is only the last attempt.
+                if recovery_attempts == CDP_MAX_RECOVERY_ATTEMPTS:
                     try:
-                        await self.cdp.close()
-                        target = await self.cdp.connect(
-                            cdp_url=cdp_url,
-                            page_url_substring=page_filter,
-                        )
-                        self._report(f"Reattached tab: {target.url or target.title}")
-                        try:
-                            await self.cdp._send("Page.enable", {})  # noqa: SLF001
-                        except RECOVERABLE_CDP_ERRORS:
-                            pass
-                    except RECOVERABLE_CDP_ERRORS as reconnect_exc:
-                        self._report(f"CDP reconnect failed: {reconnect_exc}")
+                        await self.cdp._send("Page.reload", {"ignoreCache": True})  # noqa: SLF001
+                        self._report("Reloaded the ShowTimes page after repeated CDP stalls.")
+                    except RECOVERABLE_CDP_ERRORS as reload_exc:
+                        self._report(f"Page reload failed ({reload_exc}); reconnecting to Chrome.")
+                        await self._reconnect(cdp_url, page_filter)
+                else:
+                    await self._reconnect(cdp_url, page_filter)
 
                 self._last_state = ""
                 self._ticket_quantity_done = False
