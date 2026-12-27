@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 
 import httpx
+
+from ticket_bot.notifications import hub
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +37,29 @@ async def send_discord(
     details: str = "",
     job_name: str = "",
     cinema: str = "",
+    *,
+    job: str = "",
+    test: bool = False,
 ) -> bool:
-    """發送 Discord Rich Embed 通知"""
+    """發送 Discord Rich Embed 通知。
+
+    影城 BOT 的提醒在遙控 Bot 在線時交給它（見 hub）；job 是 "s:default" 這種任務代號，
+    沒給就用 hub.current_job。test=True 的測試訊息一律走 Webhook。
+    """
+    if not test and platform in hub.PLATFORM_KEYS and hub.active():
+        key, job_id = hub.split_job(job or hub.current_job.get())
+        def fallback() -> bool:
+            return asyncio.run(send_discord(webhook_url, event_name, url, status, platform, mention_user_id,
+                                            details, job_name, cinema, test=True))
+
+        alert = hub.Alert(platform=key or hub.PLATFORM_KEYS[platform], job_id=job_id,
+                          kind=hub.classify(status), title=str(event_name or ""), status=str(status or ""),
+                          details=str(details or "")[:2500], url=str(url or ""),
+                          cinema=str(cinema or "").strip()[:60], fallback=fallback if webhook_url else None)
+        if hub.publish(alert):
+            return True
+    if not webhook_url:
+        return False
     success = status == SUCCESS
     platform_name = PLATFORM_NAMES.get(platform, platform)
     display_status = (
