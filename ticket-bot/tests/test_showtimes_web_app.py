@@ -246,6 +246,30 @@ def test_default_launch_port_and_profile_are_showtimes_only(monkeypatch, tmp_pat
     )
 
 
+def test_launch_handoff_browser_detaches_chrome_from_console_on_posix(monkeypatch, tmp_path):
+    captured = {}
+    opened = {"value": False}
+
+    def fake_popen(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        opened["value"] = True
+        return object()
+
+    monkeypatch.setattr(web_app, "_detect_chrome_executable", lambda: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    monkeypatch.setattr(web_app, "_debug_user_data_dir", lambda *_args, **_kwargs: tmp_path / "profile")
+    monkeypatch.setattr(web_app, "_is_local_port_open", lambda _port: opened["value"])
+    monkeypatch.setattr(web_app.subprocess, "Popen", fake_popen)
+
+    ok, message = web_app._launch_handoff_browser(9333)
+
+    assert ok is True
+    assert "Browser launched" in message
+    assert captured["kwargs"]["start_new_session"] is (web_app.os.name != "nt")
+    assert captured["command"][0].endswith("Google Chrome")
+    assert "--remote-debugging-port=9333" in captured["command"]
+
+
 def test_non_object_start_payload_sends_discord_failure_notification(monkeypatch, tmp_path):
     notifications = []
 
@@ -1123,3 +1147,28 @@ def test_discord_notification_uses_saved_case_cinema(monkeypatch, tmp_path):
     assert notifications[0]["cinema"] == "板橋大遠百秀泰影城"
     assert notifications[0]["job_name"]
     assert "任務：" not in notifications[0]["details"]
+
+
+def test_macos_console_bind_skips_slow_loopback_reverse_dns(monkeypatch):
+    calls = []
+
+    def slow_getfqdn(name=""):
+        calls.append(name)
+        raise AssertionError("loopback bind must not reverse-resolve")
+
+    monkeypatch.setattr(web_app.sys, "platform", "darwin")
+    monkeypatch.setattr(web_app.socket, "getfqdn", slow_getfqdn)
+    web_app._avoid_macos_mdns_bind_stall()
+
+    assert web_app.socket.getfqdn("127.0.0.1") == "127.0.0.1"
+    assert web_app.socket.getfqdn("localhost") == "localhost"
+    assert web_app.socket.getfqdn("::1") == "::1"
+    assert calls == []
+
+
+def test_macos_console_bind_keeps_reverse_dns_for_other_hosts(monkeypatch):
+    monkeypatch.setattr(web_app.sys, "platform", "darwin")
+    monkeypatch.setattr(web_app.socket, "getfqdn", lambda name="": f"resolved:{name}")
+    web_app._avoid_macos_mdns_bind_stall()
+
+    assert web_app.socket.getfqdn("example.test") == "resolved:example.test"
