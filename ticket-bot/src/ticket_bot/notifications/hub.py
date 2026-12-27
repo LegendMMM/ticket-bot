@@ -4,6 +4,7 @@
 - 遙控 Bot 在線（cinema_app.discord_remote 掛上 sink）→ 提醒變成 Alert 交給它，
   它會把提醒接在該任務的狀態卡底下，並附上控制按鈕。
 - 遙控 Bot 不在線，或交付失敗 → 照舊走 Webhook。
+- 遙控 Bot 收下後才發現送不出去 → 呼叫 Alert.fallback 改走 Webhook，提醒不會消失。
 
 測試訊息（設定 Webhook 時送的那一則）永遠走 Webhook，不經過這裡。
 """
@@ -13,7 +14,7 @@ import logging
 import threading
 from collections.abc import Callable
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,8 @@ class Alert:
     details: str = ""       # 多行補充（場次、座位、張數…）
     url: str = ""
     cinema: str = ""        # 分館名稱（例如「台中文心秀泰」）；不知道就空字串
+    # 遙控 Bot 收下後卻送不出去時改走 Webhook；會等網路，要在別的執行緒呼叫。回傳有沒有送出。
+    fallback: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
 
     @property
     def uid(self) -> str:

@@ -34,6 +34,7 @@ logger = logging.getLogger("cinema_app.discord_remote")
 POLL_SECONDS = 3.0
 LOG_REFRESH_SECONDS = 20.0     # 只有「最近紀錄」變了的話，卡片最多這麼久更新一次
 ALERT_RETRIES = (2.0, 5.0)     # 提醒送失敗時，隔幾秒再試
+ALERT_TIMEOUT = 15.0           # 一次送出最多等這麼久；網路卡住時才能改走 Webhook
 PREFIX = "cr"                  # 按鈕 custom_id 的前綴：cr:<動作>:<平台>:<任務>
 
 STATUS_TEXT = {"idle": "待命", "starting": "啟動中", "running": "執行中", "stopping": "停止中",
@@ -374,19 +375,36 @@ class RemoteCore:
 
     async def deliver(self, io: RemoteIO, alert: hub.Alert, *, sleep=asyncio.sleep) -> bool:
         uid = alert.uid
-        if uid and uid not in self.jobs:
-            await self.sync(io)                  # 新任務：先把它的狀態卡發出來，提醒才接得上
-        else:
-            await self.sync(io, force={uid} if uid else frozenset())
+        if uid not in self.jobs:
+            try:                                 # 新任務：先把它的狀態卡發出來，提醒才接得上
+                await asyncio.wait_for(self.sync(io), ALERT_TIMEOUT)
+            except Exception:  # noqa: BLE001 - 卡片發不出來也要送提醒
+                logger.warning("Discord 遙控：發提醒前更新狀態卡失敗", exc_info=True)
+            delivered = await self._send_alert(io, alert, sleep)
+        else:                                    # 提醒先送，不等其他卡片更新
+            delivered = await self._send_alert(io, alert, sleep)
+            await self.sync(io, force={uid})
+        return delivered
+
+    async def _send_alert(self, io: RemoteIO, alert: hub.Alert, sleep) -> bool:
+        uid = alert.uid
         message = self.alert_message(alert)
         for attempt, delay in enumerate((0.0, *ALERT_RETRIES)):
             if delay:
                 await sleep(delay)
             try:
-                await io.send(message, reply_to=self.store.cards.get(uid) if uid else None)
+                await asyncio.wait_for(io.send(message, reply_to=self.store.cards.get(uid) if uid else None),
+                                       ALERT_TIMEOUT)
                 return True
             except Exception:
                 logger.warning("Discord 遙控：提醒送出失敗（第 %d 次）", attempt + 1, exc_info=True)
+        if alert.fallback is not None:
+            try:
+                if await asyncio.to_thread(alert.fallback):
+                    logger.warning("Discord 遙控：提醒改走 Webhook 送出")
+                    return True
+            except Exception:
+                logger.warning("Discord 遙控：改走 Webhook 也失敗", exc_info=True)
         logger.error("Discord 遙控：提醒送不出去：%s %s", alert.platform, _clip(alert.status, 80))
         return False
 

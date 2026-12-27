@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 
@@ -47,10 +48,14 @@ async def send_discord(
     """
     if not test and platform in hub.PLATFORM_KEYS and hub.active():
         key, job_id = hub.split_job(job or hub.current_job.get())
+        def fallback() -> bool:
+            return asyncio.run(send_discord(webhook_url, event_name, url, status, platform, mention_user_id,
+                                            details, job_name, cinema, test=True))
+
         alert = hub.Alert(platform=key or hub.PLATFORM_KEYS[platform], job_id=job_id,
                           kind=hub.classify(status), title=str(event_name or ""), status=str(status or ""),
                           details=str(details or "")[:2500], url=str(url or ""),
-                          cinema=str(cinema or "").strip()[:60])
+                          cinema=str(cinema or "").strip()[:60], fallback=fallback if webhook_url else None)
         if hub.publish(alert):
             return True
     if not webhook_url:

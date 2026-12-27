@@ -217,16 +217,18 @@ class DiscordNotifier:
         platform, job_id = hub.split_job(self.job_ref)
         return hub.publish(hub.Alert(
             platform=platform or "m", job_id=job_id, kind=_KINDS.get(result["status"], "attention"),
-            title=embed["title"], status=_LABELS[result["status"]], details=embed["description"]))
+            title=embed["title"], status=_LABELS[result["status"]], details=embed["description"],
+            fallback=(lambda: self.deliver(config, result, via_remote=False) == "sent")
+            if settings["webhook"] else None))
 
-    def deliver(self, config, result: dict, test: bool = False) -> str:
+    def deliver(self, config, result: dict, test: bool = False, *, via_remote: bool = True) -> str:
         try:
             if not test and result.get("status") not in TERMINAL:
                 return "disabled"
             settings = self._settings()
             if not settings["enabled"]:
                 return "disabled"
-            if not test and hub.active() and self._publish(config, result, settings):
+            if via_remote and not test and hub.active() and self._publish(config, result, settings):
                 return "sent"
             if not settings["webhook"]:
                 return "not_configured"

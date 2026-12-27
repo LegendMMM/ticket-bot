@@ -378,6 +378,90 @@ def test_alert_for_unknown_job_is_posted_on_its_own(tmp_path):
     assert reply_to is None and not message.buttons
 
 
+def _webhook_posts(monkeypatch):
+    posts = []
+
+    class Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, **kwargs):
+            posts.append(kwargs["json"])
+            return httpx.Response(204, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    return posts
+
+
+async def _no_sleep(_):
+    return None
+
+
+def test_alert_falls_back_to_the_webhook_when_the_remote_cannot_send(tmp_path, monkeypatch):
+    posts, received = _webhook_posts(monkeypatch), []
+    hub.attach(lambda alert: received.append(alert) or True)
+    assert run(send_discord(webhook_url="https://discord.com/api/webhooks/1/x", event_name="鬼滅",
+                            platform="showtimes", job="s:default", cinema="台中文心秀泰"))
+    assert posts == []
+    core, _ = core_for(tmp_path, FakeBot())
+    io = FakeIO()
+
+    async def scenario():
+        await core.sync(io)
+        io.fail_sends = 99
+        return await core.deliver(io, received[0], sleep=_no_sleep)
+
+    assert run(scenario()) is True
+    assert [post["embeds"][0]["title"] for post in posts] == ["鬼滅"]
+    assert len(received) == 1                    # 改走 Webhook 時不能又繞回遙控
+
+
+def test_miramar_alert_falls_back_to_the_webhook(tmp_path):
+    from miramar_bot.notifications import DiscordNotifier
+
+    received, calls = [], []
+    notifier = DiscordNotifier(tmp_path / "discord.json", tmp_path / ".env")
+    notifier._settings = lambda: {"enabled": True, "webhook": "https://discord.com/api/webhooks/1/x", "mention": ""}
+    hub.attach(lambda alert: received.append(alert) or True)
+    result = {"status": "error"}
+    assert notifier.deliver({}, result) == "sent"
+    notifier.deliver = lambda config, value, **kwargs: calls.append((value, kwargs)) or "sent"
+    assert received[0].fallback() is True
+    assert calls == [(result, {"via_remote": False})]
+
+
+def test_alert_is_sent_before_other_cards_are_updated(tmp_path):
+    bot = FakeBot(jobs=[FakeBot.job(id="a"), FakeBot.job(id="b")])
+    core, _ = core_for(tmp_path, bot)
+    order = []
+
+    class IO(FakeIO):
+        async def send(self, message, reply_to=None):
+            order.append("send")
+            return await super().send(message, reply_to)
+
+        async def edit(self, message_id, message):
+            order.append("edit")
+            return await super().edit(message_id, message)
+
+    async def scenario():
+        io = IO()
+        await core.sync(io)
+        order.clear()
+        for job in bot._jobs:
+            job["phase_label"] = "選位"
+        await core.deliver(io, hub.Alert("s", "a", "handoff", status="搶票成功"))
+
+    run(scenario())
+    assert order[0] == "send" and order.count("edit") == 2
+
+
 def test_alert_retries_then_gives_up(tmp_path):
     core, _ = core_for(tmp_path, FakeBot())
     io = FakeIO()
