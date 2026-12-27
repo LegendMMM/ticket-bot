@@ -227,7 +227,14 @@ def _launch_handoff_browser(debug_port: int, *, require_new: bool = False) -> tu
     ]
 
     try:
-        subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Keep the logged-in ShowTimes Chrome alive if the console is stopped
+        # with Ctrl+C; otherwise the POSIX process group takes the browser down.
+        subprocess.Popen(
+            command,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=os.name != "nt",
+        )
     except Exception as exc:
         logger.exception("Failed to launch browser")
         return False, f"Failed to launch browser: {exc}"
@@ -1363,12 +1370,47 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _loopback_bind_name(host: str) -> str | None:
+    candidate = (host or "").strip()
+    if candidate in {"127.0.0.1", "::1", "localhost"}:
+        return candidate
+    if candidate.startswith("127."):
+        try:
+            socket.inet_pton(socket.AF_INET, candidate)
+        except OSError:
+            return None
+        return candidate
+    return None
+
+
+def _avoid_macos_mdns_bind_stall() -> None:
+    """Skip reverse DNS while Werkzeug binds the local ShowTimes console.
+
+    HTTPServer.server_bind stores ``socket.getfqdn(bind_host)``. On macOS that
+    lookup can wait on mDNS for tens of seconds, so port 5050 stays closed
+    until the lookup times out.
+    """
+    if sys.platform != "darwin" or getattr(socket.getfqdn, "_showtimes_loopback_safe", False):
+        return
+    original = socket.getfqdn
+
+    def getfqdn(name: str = "") -> str:
+        loopback = _loopback_bind_name(name)
+        if loopback is not None:
+            return loopback
+        return original(name)
+
+    getfqdn._showtimes_loopback_safe = True  # type: ignore[attr-defined]
+    socket.getfqdn = getfqdn
+
+
 def main() -> int:
     log_dir = Path(__file__).resolve().parent / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     _configure_logging(log_dir / "showtimes_web.log")
     args = _build_parser().parse_args()
     app = create_app(args.config)
+    _avoid_macos_mdns_bind_stall()
     app.run(host=args.host, port=args.port, debug=False)
     return 0
 
