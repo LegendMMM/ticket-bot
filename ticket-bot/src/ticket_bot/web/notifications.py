@@ -6,6 +6,7 @@ import json
 import re
 import threading
 
+from ticket_bot.notifications import hub
 from ticket_bot.web.storage import atomic_write
 
 _WEBHOOK = re.compile(r"https://(?:discord(?:app)?\.com|canary\.discord\.com|ptb\.discord\.com)/api/webhooks/[^\s\"'<>]+", re.I)
@@ -96,6 +97,11 @@ class NotificationService:
         with self.lock:
             return self._webhook
 
+    @property
+    def can_deliver(self) -> bool:
+        """有地方送：設了 Webhook，或 Discord 遙控 Bot 在線。"""
+        return bool(self.webhook) or hub.active()
+
     def use_webhook(self, value: str) -> None:
         if value and not _is_discord_webhook_url(value):
             raise ValueError("請輸入有效的 Discord Webhook URL")
@@ -111,7 +117,7 @@ class NotificationService:
         with self.configure_lock:
             sent = await self.sender(webhook_url=value, event_name="VieShow seat monitor",
                                      url="http://127.0.0.1:5000", status="Discord 通知測試（非搶票成功）", platform="vieshow",
-                                     mention_user_id=self.mention_user_id)
+                                     mention_user_id=self.mention_user_id, test=True)
             if sent:
                 self.persist(value, self.env_path)
                 self.use_webhook(value)
@@ -119,7 +125,7 @@ class NotificationService:
 
     async def notify_blocked(self, event, reason="", cinema="") -> bool:
         webhook = self.webhook
-        if not webhook or not self.enabled:
+        if not self.can_deliver or not self.enabled:
             return False
         request_details = (
             f"指定場次：{event.date_keyword or '目前頁面'}\n原因：{reason or '阻擋／驗證頁'}\n"
@@ -133,7 +139,7 @@ class NotificationService:
     async def notify_attention(self, event, status, details="", cinema="") -> bool:
         """A run needs a human but keeps going (e.g. VieShow rejected the seat choice)."""
         webhook = self.webhook
-        if not webhook or not self.enabled:
+        if not self.can_deliver or not self.enabled:
             return False
         request_details = f"指定場次：{event.date_keyword or '目前頁面'}\n{details}".strip()
         return bool(await self.sender(webhook_url=webhook, event_name=event.name,
@@ -143,7 +149,7 @@ class NotificationService:
 
     async def notify_success(self, event, details="", cinema="") -> bool:
         webhook = self.webhook
-        if not webhook or not self.enabled:
+        if not self.can_deliver or not self.enabled:
             return False
         request_details = f"指定場次：{event.date_keyword or '目前頁面'}\n票數：{event.ticket_count}\n{details}"
         return bool(await self.sender(webhook_url=webhook, event_name=event.name,

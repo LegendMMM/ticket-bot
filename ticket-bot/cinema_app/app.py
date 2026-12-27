@@ -230,8 +230,10 @@ def create_app(vieshow_config: str | Path | None = None, showtimes_config: str |
     def discord_state() -> dict:
         states = {bot.key: bot.discord() for bot in bots}
         shared = states[bots[0].key] if bots else {"enabled": False, "mention_user_id": ""}
+        remote = app.extensions.get("cinema_discord_remote")
         return {"enabled": shared["enabled"], "mention_user_id": shared["mention_user_id"],
-                "configured": {key: bool(state["configured"]) for key, state in states.items()}}
+                "configured": {key: bool(state["configured"]) for key, state in states.items()},
+                "remote": remote.state() if remote is not None else {"configured": False, "online": False, "error": ""}}
 
     @app.get("/api/discord")
     def discord():
@@ -412,6 +414,11 @@ def main(argv: list[str] | None = None) -> int:
     for bot in bots:
         if _port_open(bot.legacy_port, args.host):
             print(f"[注意] {bot.label}自己的控制台還開在 {bot.legacy_port} 埠。請關掉它，避免兩邊同時操作同一個 Chrome。")
+    from cinema_app import discord_remote
+    remote = discord_remote.start(bots, ROOT)
+    app.extensions["cinema_discord_remote"] = remote
+    if remote is not None:
+        print("Discord 遙控：連線中（狀態卡與按鈕會出現在指定頻道）")
     if os.getenv("CINEMA_APP_CALM", "1").strip().lower() not in {"0", "false", "no", "off"}:
         from cinema_app.calm import calm_loop
         threading.Thread(target=calm_loop, args=(app.extensions["cinema_calm_ports"],), daemon=True).start()

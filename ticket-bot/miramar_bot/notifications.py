@@ -14,6 +14,7 @@ import threading
 import httpx
 
 from ticket_bot.miramar_takeover.models import canonical_ticket_url
+from ticket_bot.notifications import hub
 
 ENV_PATH = Path(__file__).resolve().parents[1] / "showtimes_bot" / ".env"
 TERMINAL = frozenset({"awaiting_payment", "login_required", "needs_attention", "error", "timed_out"})
@@ -28,6 +29,9 @@ _LOG_WEBHOOK = re.compile(
 )
 _MENTION = re.compile(r"[0-9]{1,20}")
 _FIELDS = {"enabled", "mention_enabled", "webhook_url"}
+# 美麗華的狀態 → 通知中樞的種類（見 ticket_bot.notifications.hub）。
+_KINDS = {"awaiting_payment": "handoff", "login_required": "attention", "needs_attention": "attention",
+          "error": "error", "timed_out": "error"}
 _LABELS = {
     "awaiting_payment": "付款畫面已核對，請手動付款（尚未付款）",
     "login_required": "需要登入，請回專用 Chrome 接手",
@@ -69,6 +73,8 @@ class DiscordNotifier:
         self.settings_path = Path(settings_path)
         self.env_path = Path(env_path)
         self._lock = threading.RLock()
+        # 這個 notifier 屬於哪個任務（"m:default"）；由 web_app.Controller 設定。
+        self.job_ref = ""
         _redact_httpx_logging()
 
     def _overrides(self) -> dict:
@@ -205,6 +211,14 @@ class DiscordNotifier:
             payload["allowed_mentions"]["users"] = [settings["mention"]]
         return payload
 
+    def _publish(self, config, result: dict, settings: dict) -> bool:
+        """Discord 遙控 Bot 在線：交給它接到任務的狀態卡底下。"""
+        embed = self._payload(config, result, {**settings, "mention": ""}, False)["embeds"][0]
+        platform, job_id = hub.split_job(self.job_ref)
+        return hub.publish(hub.Alert(
+            platform=platform or "m", job_id=job_id, kind=_KINDS.get(result["status"], "attention"),
+            title=embed["title"], status=_LABELS[result["status"]], details=embed["description"]))
+
     def deliver(self, config, result: dict, test: bool = False) -> str:
         try:
             if not test and result.get("status") not in TERMINAL:
@@ -212,6 +226,8 @@ class DiscordNotifier:
             settings = self._settings()
             if not settings["enabled"]:
                 return "disabled"
+            if not test and hub.active() and self._publish(config, result, settings):
+                return "sent"
             if not settings["webhook"]:
                 return "not_configured"
             payload = self._payload(config, result, settings, test)

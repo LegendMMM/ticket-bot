@@ -75,3 +75,4 @@ data/
 model/*.onnx.data
 model/charset.json
 ticket-filter/
+discord-remote.local.json
