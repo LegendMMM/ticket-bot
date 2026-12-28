@@ -201,6 +201,14 @@ def _debug_user_data_dir(executable_path: str, debug_port: int = DEFAULT_DEBUG_P
     return _app_data_dir() / "ticket-bot" / f"showtimes-{browser}-debug-profile{suffix}"
 
 
+# Several task windows cover each other. Without these, Chrome pauses the covered ones.
+KEEP_ACTIVE_CHROME_ARGS = (
+    "--disable-background-timer-throttling",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
+)
+
+
 def _launch_handoff_browser(debug_port: int, *, require_new: bool = False) -> tuple[bool, str]:
     if _is_local_port_open(debug_port):
         if require_new:
@@ -221,6 +229,7 @@ def _launch_handoff_browser(debug_port: int, *, require_new: bool = False) -> tu
         "--new-window",
         "--no-first-run",
         "--no-default-browser-check",
+        *KEEP_ACTIVE_CHROME_ARGS,
         *lean_chrome_args(),
         DEFAULT_URL,
     ]
@@ -1119,9 +1128,6 @@ def create_app(
         _add_log(f"Seat URL jump: {cfg.showtimes.seat_url_fallback}")
         _add_log(
             "Timing seconds: "
-            f"presale={cfg.showtimes.presale_far_retry_seconds:g}/"
-            f"{cfg.showtimes.presale_near_retry_seconds:g}/"
-            f"{cfg.showtimes.presale_rush_retry_seconds:g}, "
             f"no-seat={cfg.showtimes.seat_release_retry_seconds:g}, "
             f"seat-refresh={cfg.showtimes.seat_stale_refresh_seconds:g}, "
             f"event-restore={cfg.showtimes.event_restore_retry_seconds:g}, "

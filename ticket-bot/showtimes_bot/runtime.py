@@ -16,9 +16,6 @@ from ticket_bot.config import (
 
 
 SHOWTIMES_TIMING_DEFAULTS = {
-    "presale_far_retry_seconds": 1.0,
-    "presale_near_retry_seconds": 0.2,
-    "presale_rush_retry_seconds": 0.05,
     "seat_release_retry_seconds": 0.2,
     "seat_stale_refresh_seconds": 1.0,
     "event_restore_retry_seconds": 2.0,

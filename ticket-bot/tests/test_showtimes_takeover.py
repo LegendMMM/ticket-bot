@@ -35,6 +35,12 @@ def _make_bot(*, observe_confirmation: bool = False) -> ShowtimesTakeoverFlow:
             return True
 
         bot._wait_for_stable_confirm_order = stable_confirmation
+
+    # Flow tests mock each step; the site itself is idle unless a test says otherwise.
+    async def idle_site():
+        return {"busy": False}
+
+    bot._read_site_status = idle_site
     return bot
 
 
@@ -167,19 +173,68 @@ def test_sale_time_is_normalized_to_taipei_timezone():
 
 
 @pytest.mark.asyncio
-async def test_sale_window_paces_but_does_not_disable_server_retries(monkeypatch):
+async def test_sale_window_asks_once_then_holds_the_click_until_the_opening_second(monkeypatch):
     bot = _make_bot()
-    bot._sale_time = datetime.now(timezone(timedelta(hours=8))) + timedelta(seconds=30)
+    clock = [datetime(2026, 12, 28, 14, 59, 50, 300000, tzinfo=flow_module.TAIPEI_TIMEZONE)]
+    opening = datetime(2026, 12, 28, 15, 0, tzinfo=flow_module.TAIPEI_TIMEZONE)
+    monkeypatch.setattr(flow_module, "datetime", SimpleNamespace(now=lambda _tz: clock[0]))
+
+    async def fake_sleep(value: float):
+        clock[0] += timedelta(seconds=value)
+
+    monkeypatch.setattr("ticket_bot.showtimes_takeover.flow.asyncio.sleep", fake_sleep)
+
+    # First click: nobody knows the opening time yet, so the site is asked right away.
+    assert await bot._wait_for_sale_window() is True
+    assert clock[0].second == 50
+
+    bot._sale_time_probed = True
+    bot._official_sale_time = opening
+    rounds = 0
+    while not await bot._wait_for_sale_window():
+        rounds += 1
+        assert clock[0] < opening, "no click may be allowed before the sale opens"
+    assert rounds >= 5
+    assert opening <= clock[0] <= opening + timedelta(milliseconds=20)
+    assert await bot._wait_for_sale_window() is True, "after the opening every round may click"
+
+
+@pytest.mark.asyncio
+async def test_sale_window_uses_the_configured_time_only_when_the_site_gives_none(monkeypatch):
+    bot = _make_bot()
     sleeps: list[float] = []
 
     async def fake_sleep(value: float):
         sleeps.append(value)
 
     monkeypatch.setattr("ticket_bot.showtimes_takeover.flow.asyncio.sleep", fake_sleep)
+    later = datetime.now(flow_module.TAIPEI_TIMEZONE) + timedelta(minutes=5)
+    bot._sale_time = later
 
+    assert await bot._wait_for_sale_window() is True, "a configured time must not skip the first question"
+    bot._sale_time_probed = True
+    assert await bot._wait_for_sale_window() is False
+    # The site says it is open already: its word wins over a wrong configured time.
+    bot._official_sale_time = later - timedelta(minutes=10)
     assert await bot._wait_for_sale_window() is True
-    assert sleeps
-    assert max(sleeps) <= flow_module.PRESALE_FAR_RETRY_SECONDS
+
+    unknown = _make_bot()
+    unknown._sale_time_probed = unknown._sale_refused_without_time = True
+    sleeps.clear()
+    assert await unknown._wait_for_sale_window() is True
+    assert sleeps == [flow_module.PRESALE_UNKNOWN_RETRY_SECONDS]
+
+
+@pytest.mark.asyncio
+async def test_failed_first_click_does_not_count_as_asking_the_site(monkeypatch):
+    bot = _make_bot()
+
+    async def nothing_there(_expr):
+        return []
+
+    monkeypatch.setattr(bot.cdp, "evaluate", nothing_there)
+    assert await bot._click_showtime() is False
+    assert bot._sale_time_probed is False
 
 
 def test_pick_showtime_option_prefers_keyword():
@@ -301,9 +356,18 @@ async def test_presale_popup_updates_retry_clock_from_official_message(monkeypat
 
     monkeypatch.setattr(bot.cdp, "evaluate", fake_evaluate)
 
+    before = datetime(2026, 8, 26, 11, 0, tzinfo=flow_module.TAIPEI_TIMEZONE)
+    after = before + timedelta(hours=1, seconds=1)
+    monkeypatch.setattr(flow_module, "datetime", SimpleNamespace(
+        now=lambda _tz: before, fromisoformat=datetime.fromisoformat, strptime=datetime.strptime))
     assert await bot._dismiss_presale_if_present() is True
     assert bot._official_sale_time is not None
     assert bot._official_sale_time.strftime("%Y-%m-%d %H:%M %z") == "2026-08-26 12:00 +0800"
+
+    # Refused just after the opening: the popup is closed and the click goes out in the same round.
+    monkeypatch.setattr(flow_module, "datetime", SimpleNamespace(
+        now=lambda _tz: after, fromisoformat=datetime.fromisoformat, strptime=datetime.strptime))
+    assert await bot._dismiss_presale_if_present() is False
 
 
 @pytest.mark.parametrize(
@@ -1371,7 +1435,7 @@ async def test_confirm_order_observation_cdp_error_never_enters_reload_recovery(
 
     async def fake_send(method, _params):
         commands.append(method)
-        assert method == "Page.enable"
+        assert method in {"Page.enable", "Emulation.setFocusEmulationEnabled"}
 
     async def fake_sleep(_seconds):
         return None
@@ -1387,7 +1451,7 @@ async def test_confirm_order_observation_cdp_error_never_enters_reload_recovery(
     assert await bot.run() is False
     assert bot._stop_requested is True
     assert bot.last_success_info == ""
-    assert commands == ["Page.enable"]
+    assert commands == ["Page.enable", "Emulation.setFocusEmulationEnabled"]
     assert len(warnings) == 1
 
 
@@ -2274,94 +2338,77 @@ async def test_unhydrated_seat_map_waits_without_reloading(monkeypatch, phase, l
     assert bot._seat_unavailable_since == 0.0
 
 
-@pytest.mark.asyncio
-async def test_run_reloads_and_retries_after_cdp_timeout(monkeypatch):
-    bot = _make_bot()
-    events: list[str] = []
-    attempts = 0
+def _stalling_run(monkeypatch, bot, stalls, *, reload_works=True):
+    """bot.run() whose state machine stalls at the given clock times, then succeeds."""
+    commands: list[str] = []
+    clock = [0.0]
+    times = iter(stalls)
 
-    class Target:
-        url = "https://www.showtimes.com.tw/ticketing/selectEvents/0/1"
-        title = "ShowTimes"
-
-    async def fake_connect(*, cdp_url: str, page_url_substring: str):
-        events.append(f"connect:{cdp_url}:{page_url_substring}")
-        return Target()
-
-    async def fake_send(method: str, params: dict | None = None):
-        events.append(f"send:{method}:{params}")
-        return {}
-
-    async def fake_run_state_machine():
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            raise CDPError("CDP command timed out: Runtime.evaluate")
-        return True
-
-    async def fake_sleep(value: float):
-        events.append(f"sleep:{value}")
-
-    monkeypatch.setattr(bot.cdp, "connect", fake_connect)
-    monkeypatch.setattr(bot.cdp, "_send", fake_send)
-    monkeypatch.setattr(bot, "_run_state_machine", fake_run_state_machine)
-    monkeypatch.setattr("ticket_bot.showtimes_takeover.flow.asyncio.sleep", fake_sleep)
-
-    result = await bot.run()
-
-    assert result is True
-    assert attempts == 2
-    assert any(event.startswith("send:Page.reload:") for event in events)
-    assert not any("Page.handleJavaScriptDialog" in event for event in events)
-
-
-@pytest.mark.asyncio
-async def test_run_reconnects_when_reload_fails(monkeypatch):
-    bot = _make_bot()
-    events: list[str] = []
-    attempts = 0
-    connect_count = 0
-
-    class Target:
-        url = "https://www.showtimes.com.tw/ticketing/selectEvents/0/1"
-        title = "ShowTimes"
-
-    async def fake_connect(*, cdp_url: str, page_url_substring: str):
-        nonlocal connect_count
-        connect_count += 1
-        events.append(f"connect:{cdp_url}:{page_url_substring}")
-        return Target()
+    async def fake_connect(**_kwargs):
+        commands.append("connect")
+        return SimpleNamespace(url="https://www.showtimes.com.tw/ticketing/selectEvents/0/1", title="")
 
     async def fake_close():
-        events.append("close")
+        commands.append("close")
 
-    async def fake_send(method: str, params: dict | None = None):
-        events.append(f"send:{method}:{params}")
-        if method == "Page.reload":
+    async def fake_send(method, _params=None):
+        commands.append(method)
+        if method == "Page.reload" and not reload_works:
             raise CDPError("WebSocket closed")
         return {}
 
-    async def fake_run_state_machine():
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            raise EOFError("WebSocket closed")
-        return True
+    async def fake_state_machine():
+        at = next(times, None)
+        if at is None:
+            return True
+        clock[0] = at
+        raise CDPError("CDP command timed out: Runtime.evaluate")
 
-    async def fake_sleep(_value: float):
+    async def fake_sleep(_seconds):
         return None
 
     monkeypatch.setattr(bot.cdp, "connect", fake_connect)
     monkeypatch.setattr(bot.cdp, "close", fake_close)
     monkeypatch.setattr(bot.cdp, "_send", fake_send)
-    monkeypatch.setattr(bot, "_run_state_machine", fake_run_state_machine)
-    monkeypatch.setattr("ticket_bot.showtimes_takeover.flow.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr(bot, "_run_state_machine", fake_state_machine)
+    monkeypatch.setattr(flow_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(flow_module.asyncio, "get_running_loop", lambda: SimpleNamespace(time=lambda: clock[0]))
+    return commands
 
-    result = await bot.run()
 
-    assert result is True
-    assert connect_count == 2
-    assert "close" in events
+@pytest.mark.asyncio
+async def test_first_cdp_stalls_reconnect_without_reloading_the_page(monkeypatch):
+    bot = _make_bot()
+    commands = _stalling_run(monkeypatch, bot, [100.0, 106.0])
+
+    assert await bot.run() is True
+    assert "Page.reload" not in commands, "a reload gives up the request the site is working on"
+    assert commands.count("connect") == 3
+    # Every new connection has to switch the covered-window protection on again.
+    assert commands.count("Emulation.setFocusEmulationEnabled") == 3
+    assert "Page.handleJavaScriptDialog" not in commands
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reload_works, connects", [(True, 3), (False, 4)])
+async def test_third_cdp_stall_in_a_row_reloads_and_a_fourth_stops(monkeypatch, reload_works, connects):
+    bot = _make_bot()
+    commands = _stalling_run(monkeypatch, bot, [100.0, 106.0, 112.0], reload_works=reload_works)
+    assert await bot.run() is True
+    assert commands.count("Page.reload") == 1
+    assert commands.count("connect") == connects
+
+    bot = _make_bot()
+    _stalling_run(monkeypatch, bot, [100.0, 106.0, 112.0, 118.0])
+    assert await bot.run() is False
+
+
+@pytest.mark.asyncio
+async def test_cdp_stalls_far_apart_do_not_add_up(monkeypatch):
+    bot = _make_bot()
+    commands = _stalling_run(monkeypatch, bot, [100.0, 1000.0, 2000.0, 3000.0, 4000.0])
+    assert await bot.run() is True
+    assert "Page.reload" not in commands
 
 
 @pytest.mark.asyncio

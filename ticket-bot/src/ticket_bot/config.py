@@ -188,6 +188,7 @@ class ShowtimesConfig:
     seat_anchor: str = ""  # canonical form: 4排8號
     skip_concessions: bool = True
     ticket_release_schedule: bool = False  # Legacy input, ignored; normal retries at all times.
+    # Legacy inputs, ignored: the bot clicks once at the opening time instead of retrying before it.
     presale_far_retry_seconds: float = 1.0
     presale_near_retry_seconds: float = 0.2
     presale_rush_retry_seconds: float = 0.05

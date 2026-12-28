@@ -75,11 +75,11 @@
     <div class="field">
       <label for="s_sale_time">開賣時間（台灣時間，可留空）</label>
       <input id="s_sale_time" type="datetime-local" step="1">
-      <p class="hint">留空時依秀泰的未開賣提示持續重試；填寫只用來調整重試速度，不會只點一次。</p>
+      <p class="hint">留空就好：開始後會自動抓秀泰的開賣時間，時間一到才點場次。這裡填的時間只在抓不到時使用。</p>
     </div>
     <div class="grid2">
       <div class="field"><label for="s_seat_release_retry_seconds">無位重刷（秒）</label><input id="s_seat_release_retry_seconds" type="number" min="0.05" max="600" step="0.05"></div>
-      <div class="field"><label for="s_ticket_next_retry_seconds">送出後等待（秒）</label><input id="s_ticket_next_retry_seconds" type="number" min="0.05" max="600" step="0.05"></div>
+      <div class="field"><label for="s_ticket_next_retry_seconds">送出後沒反應才重按（秒）</label><input id="s_ticket_next_retry_seconds" type="number" min="0.05" max="600" step="0.05"></div>
     </div>
   </fieldset>
 
@@ -87,12 +87,6 @@
     <summary>重試秒數設定</summary>
     <fieldset id="s-settings-speed" class="form">
       <p class="hint">按「開始接手」時套用。數字越小請求越頻繁，最低 0.05 秒。</p>
-      <div class="sub-h">尚未開賣</div>
-      <div class="grid2">
-        <div class="field"><label for="s_presale_far_retry_seconds">一般等待（秒）</label><input id="s_presale_far_retry_seconds" type="number" min="0.05" max="600" step="0.05"></div>
-        <div class="field"><label for="s_presale_near_retry_seconds">接近開賣等待（秒）</label><input id="s_presale_near_retry_seconds" type="number" min="0.05" max="600" step="0.05"></div>
-        <div class="field"><label for="s_presale_rush_retry_seconds">開賣瞬間等待（秒）</label><input id="s_presale_rush_retry_seconds" type="number" min="0.05" max="600" step="0.05"></div>
-      </div>
       <div class="sub-h">場次與座位</div>
       <div class="grid2">
         <div class="field"><label for="s_seat_stale_refresh_seconds">座位頁重整等待（秒）</label><input id="s_seat_stale_refresh_seconds" type="number" min="0.05" max="600" step="0.05"></div>
