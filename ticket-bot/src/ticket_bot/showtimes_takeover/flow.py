@@ -62,6 +62,15 @@ RECOVERABLE_CDP_ERRORS = (CDPError, EOFError, ConnectionError, asyncio.Incomplet
 SHOWTIMES_TICKETING_URL = "https://www.showtimes.com.tw/ticketing"
 
 
+# The seat page counter is an element of its own that reads "0 / 2" (spaces around the
+# slash). Never search the page text for it: the date there, "01/01" or "01/07", looks
+# the same and was taken for the number of tickets.
+_REQUIRED_COUNT_JS = """const requiredFromPage = Array.from(document.querySelectorAll("span,div,p,strong,b"))
+    .map((node) => /^(\\d{1,2})\\s+\\/\\s+(\\d{1,2})$/.exec(String(node.textContent || "").trim()))
+    .filter((found) => found && Number(found[1]) <= Number(found[2]) && Number(found[2]) <= 10)
+    .map((found) => Number(found[2]))[0] || 0;"""
+
+
 # A dismissed dialog stays in the DOM while it fades out (forever in a window that
 # draws no frames). It is not a new message and must never be read as one.
 _CLOSING_DIALOG_JS = """const closing = (node) => {
@@ -345,6 +354,82 @@ TICKET_ROW_SCAN_JS = """
 """
 
 
+# The ticket page can split its products over tabs. With bundles on sale it opens on
+# 電影套票 and keeps 全票 behind 一般票種, so the wanted ticket is not on the screen yet.
+TICKET_TAB_GENERAL = "一般票種"
+TICKET_TAB_BUNDLE = "電影套票"
+TICKET_TAB_SCAN_JS = """
+  const ticketTabs = () => {
+    const known = ["電影套票", "一般票種", "銀行優惠", "票券兌換", "員工預留"];
+    const tabs = Array.from(document.querySelectorAll("button"))
+      .filter((node) => isVisible(node) && known.includes(textOf(node)));
+    return tabs.length > 1 ? tabs : [];
+  };
+  const isActiveTab = (node) => /(^|\\s)text-white(\\s|$)/.test(String((node && node.className) || ""));
+"""
+
+
+READ_TICKET_TABS_JS = """
+(() => {
+  if (!/\\/ticketing\\/cart\\/selectTicketTypes\\//i.test(String(location.pathname || ""))) return { tabs: [], active: "" };
+__ROW_SCAN__
+__TAB_SCAN__
+  const tabs = ticketTabs();
+  const active = tabs.find(isActiveTab);
+  return { tabs: tabs.map(textOf), active: active ? textOf(active) : "" };
+})()
+""".replace("__ROW_SCAN__", TICKET_ROW_SCAN_JS).replace("__TAB_SCAN__", TICKET_TAB_SCAN_JS)
+
+
+OPEN_TICKET_TAB_JS_TEMPLATE = """
+(async () => {
+  if (!/\\/ticketing\\/cart\\/selectTicketTypes\\//i.test(String(location.pathname || ""))) return { opened: false };
+__ROW_SCAN__
+__TAB_SCAN__
+  const label = __LABEL__;
+  const find = () => ticketTabs().find((node) => textOf(node) === label);
+  const tab = find();
+  if (!tab) return { opened: false };
+  if (isActiveTab(tab)) return { opened: true };
+  await new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (!isActiveTab(find())) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(document.body, { attributes: true, childList: true, subtree: true });
+    tab.click();
+    setTimeout(() => { observer.disconnect(); resolve(); }, 250);
+  });
+  return { opened: true };
+})()
+""".replace("__ROW_SCAN__", TICKET_ROW_SCAN_JS).replace("__TAB_SCAN__", TICKET_TAB_SCAN_JS)
+
+
+# Some bundles open a meal chooser instead of counting up. Accept it only when the
+# site already lets us (nothing left to choose); a real choice is the user's.
+ANSWER_MEAL_CHOOSER_JS = """
+(() => {
+__ROW_SCAN__
+  const buttons = Array.from(document.querySelectorAll("button")).filter(isVisible);
+  const confirm = buttons.find((node) => /^(確認加入|確認選擇|請完成選擇)$/.test(textOf(node)));
+  if (!confirm) return { open: false };
+  if (!confirm.disabled && textOf(confirm) !== "請完成選擇") {
+    confirm.click();
+    return { open: true, accepted: true };
+  }
+  let scope = confirm.parentElement;
+  let cancel = null;
+  while (scope && !cancel) {
+    cancel = Array.from(scope.querySelectorAll("button")).find((node) => textOf(node) === "取消") || null;
+    scope = scope.parentElement;
+  }
+  if (cancel) cancel.click();
+  return { open: true, accepted: false };
+})()
+""".replace("__ROW_SCAN__", TICKET_ROW_SCAN_JS)
+
+
 READ_TICKET_ROWS_JS = """
 (() => {
   if (!/\\/ticketing\\/cart\\/selectTicketTypes\\//i.test(String(location.pathname || ""))) return [];
@@ -606,25 +691,14 @@ READ_SEAT_STATUS_JS = """
     selected.push(label || key);
   }
 
-  let requiredFromPage = 0;
-  const content = textOf(document.body);
-  const matches = content.match(/\\b(\\d{1,2})\\s*\\/\\s*(\\d{1,2})\\b/g) || [];
-  for (const raw of matches) {
-    const m = raw.match(/(\\d{1,2})\\s*\\/\\s*(\\d{1,2})/);
-    if (!m) continue;
-    const lhs = Number(m[1] || "0");
-    const rhs = Number(m[2] || "0");
-    if (!Number.isFinite(lhs) || !Number.isFinite(rhs) || rhs <= 0 || lhs > rhs) continue;
-    if (rhs > 10) continue;
-    if (!requiredFromPage || rhs < requiredFromPage) requiredFromPage = rhs;
-  }
+  __REQUIRED_COUNT__
 
   return {
     selectedCount: selected.length,
     requiredFromPage,
   };
 })()
-"""
+""".replace("__REQUIRED_COUNT__", _REQUIRED_COUNT_JS)
 
 
 READ_SEAT_MAP_JS = """
@@ -677,17 +751,8 @@ READ_SEAT_MAP_JS = """
     };
   });
 
-  let requiredFromPage = 0;
   const content = textOf(document.body);
-  const matches = content.match(/\\b(\\d{1,2})\\s*\\/\\s*(\\d{1,2})\\b/g) || [];
-  for (const raw of matches) {
-    const parsed = raw.match(/(\\d{1,2})\\s*\\/\\s*(\\d{1,2})/);
-    if (!parsed) continue;
-    const selected = Number(parsed[1] || "0");
-    const required = Number(parsed[2] || "0");
-    if (selected < 0 || required <= 0 || selected > required || required > 10) continue;
-    if (!requiredFromPage || required < requiredFromPage) requiredFromPage = required;
-  }
+  __REQUIRED_COUNT__
 
   // The counter reads "1 / 2"; "1 / 0" means the page lost the ordered ticket count,
   // and then every seat click only replaces the previous one. Hidden on narrow windows,
@@ -713,7 +778,7 @@ READ_SEAT_MAP_JS = """
     seats,
   };
 })()
-"""
+""".replace("__REQUIRED_COUNT__", _REQUIRED_COUNT_JS)
 
 
 CLICK_SEAT_ERROR_DIALOG_JS = """
@@ -1398,6 +1463,10 @@ _AUTH_GATE_STAGE_LABELS = {
 _SELECTED_BADGE_RE = re.compile(r"^[\u2715\u00d7xX]\s*\d+\s+")
 
 
+def _open_ticket_tab_js(label: str) -> str:
+    return OPEN_TICKET_TAB_JS_TEMPLATE.replace("__LABEL__", json.dumps(label, ensure_ascii=False))
+
+
 def _ticket_keywords(ticket_type: str) -> list[str]:
     mapping = {
         "full": ["全票", "一般票", "full", "adult", "standard"],
@@ -1952,6 +2021,9 @@ class ShowtimesTakeoverFlow:
         self._bundle_fallback_reported = ""
         self._bundle_only_signature: tuple[str, ...] = ()
         self._bundle_only_since = 0.0
+        self._general_tab_checked = False
+        self._meal_choice_bundles: set[str] = set()
+        self._meal_choice_warned = False
         self._ticket_quantity_done = False
         self._ticket_next_inflight = False
         self._ticket_next_started_at = 0.0
@@ -1961,6 +2033,7 @@ class ShowtimesTakeoverFlow:
         self._ticket_count_lost_since = 0.0
         self._ticket_count_lost_tried_at = 0.0
         self._ticket_count_lost_tries = 0
+        self._seat_count_mismatch_warned = False
         self._connection_failures = 0
         self._waiting_for = ""
         self._waiting_since = 0.0
@@ -2560,17 +2633,80 @@ class ShowtimesTakeoverFlow:
         )
         self.request_stop()
 
+    async def _open_ticket_tab(self, label: str) -> list[dict[str, Any]] | None:
+        """Switch the ticket page to a tab and return its rows; ``None`` when it has no such tab."""
+        result = await self.cdp.evaluate(_open_ticket_tab_js(label))
+        if not isinstance(result, dict) or not result.get("opened"):
+            return None
+        return list(await self.cdp.evaluate(READ_TICKET_ROWS_JS) or [])
+
+    async def _rows_from_the_right_tab(
+        self, rows: list[dict[str, Any]], ticket_type: str, fallback_position: int
+    ) -> list[dict[str, Any]]:
+        """Look behind 一般票種 before settling for a bundle.
+
+        Order: the asked ticket on either tab, then a normal or event ticket under
+        一般票種, then the bundles. A chosen fallback position counts on the tab the
+        site opens with.
+        """
+        if self._direct_ticket_row(rows, ticket_type) is not None:
+            return rows
+        page = await self.cdp.evaluate(READ_TICKET_TABS_JS)
+        tabs = page.get("tabs") if isinstance(page, dict) else None
+        if not isinstance(tabs, list) or TICKET_TAB_GENERAL not in tabs:
+            return rows
+        if not self._general_tab_checked:
+            general = await self._open_ticket_tab(TICKET_TAB_GENERAL)
+            if general is None:
+                return rows
+            if self._direct_ticket_row(general, ticket_type) is not None:
+                self._report(f"已切到「{TICKET_TAB_GENERAL}」選票。")
+                return general
+            standard = ticket_type.strip().lower() in _STANDARD_TICKET_TYPES
+            if standard and not fallback_position and any(
+                not self._is_bundle_row(row)
+                and not _contains_any(self._row_identity(row).lower(), _DISCOUNT_TICKET_KEYWORDS)
+                for row in general
+            ):
+                return general
+            self._general_tab_checked = True
+        if TICKET_TAB_BUNDLE not in tabs:
+            return rows
+        return await self._open_ticket_tab(TICKET_TAB_BUNDLE) or rows
+
+    async def _answer_meal_chooser(self, identity: str, *, chosen_by_user: bool) -> None:
+        """A bundle that needs a meal choice cannot be counted up; move on or ask the user."""
+        result = await self.cdp.evaluate(ANSWER_MEAL_CHOOSER_JS)
+        if not isinstance(result, dict) or not result.get("open") or result.get("accepted"):
+            return
+        self._meal_choice_bundles.add(identity)
+        if chosen_by_user:
+            self._warn_meal_choice(identity)
+        else:
+            self._report(f"這個套票要先選餐點，改選別的：{identity[:40]}")
+
+    def _warn_meal_choice(self, identity: str) -> None:
+        if not self._meal_choice_warned:
+            self._meal_choice_warned = True
+            self._warn(f"套票要先選餐點，程式不會替你選。請在這個視窗自己選好票種，再按下一步：{identity[:40]}")
+
     async def _set_ticket_quantity(self) -> bool:
         rows = list(await self.cdp.evaluate(READ_TICKET_ROWS_JS) or [])
-        if not rows:
-            return False
-
         ticket_type = str(self.config.showtimes.ticket_type or "full").strip() or "full"
         try:
             fallback_position = int(getattr(self.config.showtimes, "ticket_fallback_index", 0) or 0)
         except (TypeError, ValueError):
             fallback_position = 0
-        row = self._pick_ticket_row(rows, ticket_type=ticket_type, fallback_position=fallback_position)
+        rows = await self._rows_from_the_right_tab(rows, ticket_type, fallback_position)
+        if not rows:
+            return False
+
+        chosen_by_user = bool(fallback_position) or ticket_type.lower() not in _STANDARD_TICKET_TYPES
+        usable = [r for r in rows if chosen_by_user or self._row_identity(r) not in self._meal_choice_bundles]
+        row = self._pick_ticket_row(usable, ticket_type=ticket_type, fallback_position=fallback_position)
+        if not row and self._meal_choice_bundles:
+            self._warn_meal_choice(self._row_identity(rows[0]))
+            return False
         if not row:
             self._ticket_row_missing(ticket_type, rows)
             return False
@@ -2606,6 +2742,8 @@ class ShowtimesTakeoverFlow:
             self._report(f"Cleared other product '{self._row_identity(other)[:24]}'.")
 
         current = await self._apply_row_quantity(row, target_count)
+        if current != target_count and self._is_bundle_row(row):
+            await self._answer_meal_chooser(target_identity, chosen_by_user=chosen_by_user)
         if current != target_count:
             self._report(f"Ticket quantity not ready yet ({current}/{target_count}).")
             return False
@@ -3187,10 +3325,12 @@ class ShowtimesTakeoverFlow:
         self._record_seat_availability(snapshot)
         required_from_page = int(snapshot.get("requiredFromPage") or 0)
         if required_from_page > 0 and required_from_page != fallback_target:
-            self._report(
-                "Seat-page ticket count does not match the requested count "
-                f"({required_from_page}/{fallback_target}); refusing to guess."
-            )
+            if not self._seat_count_mismatch_warned:
+                self._seat_count_mismatch_warned = True
+                self._warn(
+                    f"選位頁訂的是 {required_from_page} 張，和設定的 {fallback_target} 張不同；"
+                    "已停止選位，請回票種頁改張數。"
+                )
             return False
         target_count = required_from_page or fallback_target
         selected_count = int(snapshot.get("selectedCount") or 0)
@@ -3372,8 +3512,11 @@ class ShowtimesTakeoverFlow:
                 self._last_state = state
                 self._report(f"State: {state}")
                 self._clear_waiting()
+                self._general_tab_checked = False
+                self._meal_choice_bundles.clear()
                 self._ticket_count_lost_since = 0.0
                 self._ticket_count_lost_tries = 0
+                self._seat_count_mismatch_warned = False
                 self._rearm_seat_url_fallback(state)
                 if state == "select_seats":
                     self._availability_seen.clear()

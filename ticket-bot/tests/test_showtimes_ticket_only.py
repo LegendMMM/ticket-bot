@@ -286,6 +286,8 @@ async def test_no_matching_ticket_stops_and_warns_without_clicking(monkeypatch):
     rows = [{"rowId": "0", "identity": "學生票", "label": "學生票 - 0 +", "quantity": 0}]
 
     async def fake_evaluate(expr):
+        if expr == flow.READ_TICKET_TABS_JS:
+            return {"tabs": [], "active": ""}
         if expr == flow.READ_TICKET_ROWS_JS:
             return rows
         pytest.fail("Must not click a different ticket type")
@@ -309,6 +311,8 @@ async def test_bundle_only_screening_buys_exactly_that_bundle(monkeypatch):
     bot._status_callback = reports.append
 
     async def fake_evaluate(expr):
+        if expr == flow.READ_TICKET_TABS_JS:
+            return {"tabs": [], "active": ""}
         if expr == flow.READ_TICKET_ROWS_JS:
             return [{"rowId": "0", "identity": name, "quantity": state["qty"]}]
         assert expr == flow._set_ticket_quantity_js(0, 2, name)
@@ -334,6 +338,8 @@ async def test_two_bundles_never_both_selected(monkeypatch):
     calls = []
 
     async def fake_evaluate(expr):
+        if expr == flow.READ_TICKET_TABS_JS:
+            return {"tabs": [], "active": ""}
         if expr == flow.READ_TICKET_ROWS_JS:
             return [{"rowId": "0", "identity": "鑰匙圈套票", "quantity": state["鑰匙圈套票"]},
                     {"rowId": "1", "identity": "單人套票", "quantity": state["單人套票"]}]
@@ -373,6 +379,8 @@ async def test_late_rendered_movie_ticket_is_still_used(monkeypatch):
     ])
 
     async def fake_evaluate(expr):
+        if expr == flow.READ_TICKET_TABS_JS:
+            return {"tabs": [], "active": ""}
         if expr == flow.READ_TICKET_ROWS_JS:
             return next(pages)
         assert expr == flow._set_ticket_quantity_js(1, 1, "全票")
@@ -396,6 +404,8 @@ async def test_preselected_bundle_is_cleared_before_movie_ticket(monkeypatch):
                 {"rowId": "1", "identity": "全票", "quantity": state["全票"]}]
 
     async def fake_evaluate(expr):
+        if expr == flow.READ_TICKET_TABS_JS:
+            return {"tabs": [], "active": ""}
         if expr == flow.READ_TICKET_ROWS_JS:
             return rows()
         if expr == flow._set_ticket_quantity_js(0, 0, "特別場套票"):
@@ -426,6 +436,8 @@ async def test_submission_blocked_if_other_product_reappears(monkeypatch):
     ])
 
     async def fake_evaluate(expr):
+        if expr == flow.READ_TICKET_TABS_JS:
+            return {"tabs": [], "active": ""}
         if expr == flow.READ_TICKET_ROWS_JS:
             return next(pages)
         pytest.fail("No click expected: target already at count")
