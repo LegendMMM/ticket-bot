@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from ticket_bot.config import AppConfig, EventConfig
 from ticket_bot.showtimes_takeover import flow as flow_module
 
 
@@ -61,3 +62,24 @@ def test_lost_ticket_count_is_still_noticed():
     result = _read(flow_module.READ_SEAT_MAP_JS, "01/01", "1 / 0")
     assert result["ticketCountLost"] is True
     assert result["requiredFromPage"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_real_mismatch_tells_the_user_once_and_picks_nothing(monkeypatch):
+    bot = flow_module.ShowtimesTakeoverFlow(
+        AppConfig(), EventConfig(name="test", platform="showtimes", url="", ticket_count=2))
+    warnings: list[str] = []
+    bot.set_warning_callback(warnings.append)
+
+    async def evaluate(expression):
+        if expression != flow_module.READ_SEAT_MAP_JS:
+            return None
+        return {"routeOk": True, "mapReady": True, "selectedCount": 0, "requiredFromPage": 1,
+                "seats": [{"key": "座位 1排1號", "row": 1, "number": 1, "left": 0, "top": 0, "width": 32,
+                           "height": 32, "selected": False, "disabled": False, "available": True}]}
+
+    monkeypatch.setattr(flow_module, "_click_one_seat_js", lambda *_: pytest.fail("no seat may be clicked"))
+    monkeypatch.setattr(bot.cdp, "evaluate", evaluate)
+    assert [await bot._auto_select_seats() for _ in range(3)] == [False] * 3
+    assert len(warnings) == 1
+    assert "1 張" in warnings[0] and "2 張" in warnings[0]
