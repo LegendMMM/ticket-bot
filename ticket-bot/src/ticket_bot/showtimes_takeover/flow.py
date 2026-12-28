@@ -62,6 +62,15 @@ RECOVERABLE_CDP_ERRORS = (CDPError, EOFError, ConnectionError, asyncio.Incomplet
 SHOWTIMES_TICKETING_URL = "https://www.showtimes.com.tw/ticketing"
 
 
+# The seat page counter is an element of its own that reads "0 / 2" (spaces around the
+# slash). Never search the page text for it: the date there, "01/01" or "01/07", looks
+# the same and was taken for the number of tickets.
+_REQUIRED_COUNT_JS = """const requiredFromPage = Array.from(document.querySelectorAll("span,div,p,strong,b"))
+    .map((node) => /^(\\d{1,2})\\s+\\/\\s+(\\d{1,2})$/.exec(String(node.textContent || "").trim()))
+    .filter((found) => found && Number(found[1]) <= Number(found[2]) && Number(found[2]) <= 10)
+    .map((found) => Number(found[2]))[0] || 0;"""
+
+
 # A dismissed dialog stays in the DOM while it fades out (forever in a window that
 # draws no frames). It is not a new message and must never be read as one.
 _CLOSING_DIALOG_JS = """const closing = (node) => {
@@ -606,25 +615,14 @@ READ_SEAT_STATUS_JS = """
     selected.push(label || key);
   }
 
-  let requiredFromPage = 0;
-  const content = textOf(document.body);
-  const matches = content.match(/\\b(\\d{1,2})\\s*\\/\\s*(\\d{1,2})\\b/g) || [];
-  for (const raw of matches) {
-    const m = raw.match(/(\\d{1,2})\\s*\\/\\s*(\\d{1,2})/);
-    if (!m) continue;
-    const lhs = Number(m[1] || "0");
-    const rhs = Number(m[2] || "0");
-    if (!Number.isFinite(lhs) || !Number.isFinite(rhs) || rhs <= 0 || lhs > rhs) continue;
-    if (rhs > 10) continue;
-    if (!requiredFromPage || rhs < requiredFromPage) requiredFromPage = rhs;
-  }
+  __REQUIRED_COUNT__
 
   return {
     selectedCount: selected.length,
     requiredFromPage,
   };
 })()
-"""
+""".replace("__REQUIRED_COUNT__", _REQUIRED_COUNT_JS)
 
 
 READ_SEAT_MAP_JS = """
@@ -677,17 +675,8 @@ READ_SEAT_MAP_JS = """
     };
   });
 
-  let requiredFromPage = 0;
   const content = textOf(document.body);
-  const matches = content.match(/\\b(\\d{1,2})\\s*\\/\\s*(\\d{1,2})\\b/g) || [];
-  for (const raw of matches) {
-    const parsed = raw.match(/(\\d{1,2})\\s*\\/\\s*(\\d{1,2})/);
-    if (!parsed) continue;
-    const selected = Number(parsed[1] || "0");
-    const required = Number(parsed[2] || "0");
-    if (selected < 0 || required <= 0 || selected > required || required > 10) continue;
-    if (!requiredFromPage || required < requiredFromPage) requiredFromPage = required;
-  }
+  __REQUIRED_COUNT__
 
   // The counter reads "1 / 2"; "1 / 0" means the page lost the ordered ticket count,
   // and then every seat click only replaces the previous one. Hidden on narrow windows,
@@ -713,7 +702,7 @@ READ_SEAT_MAP_JS = """
     seats,
   };
 })()
-"""
+""".replace("__REQUIRED_COUNT__", _REQUIRED_COUNT_JS)
 
 
 CLICK_SEAT_ERROR_DIALOG_JS = """
