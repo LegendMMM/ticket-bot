@@ -406,6 +406,35 @@ __TAB_SCAN__
 """.replace("__ROW_SCAN__", TICKET_ROW_SCAN_JS).replace("__TAB_SCAN__", TICKET_TAB_SCAN_JS)
 
 
+# When a showtime sells only bundles, the site can open the ticket page on 一般票種 (empty)
+# and, with a single kind on sale, draw no tab bar. 「無可選擇的票種」 then stays forever, also
+# after a reload. Ask the page's own tab state for 電影套票, as its tab button would.
+OPEN_HIDDEN_BUNDLE_TAB_JS = """
+(async () => {
+  if (!/\\/ticketing\\/cart\\/selectTicketTypes\\//i.test(String(location.pathname || ""))) return { opened: false };
+  const findEmpty = () => Array.from(document.querySelectorAll("p"))
+    .find((node) => String(node.textContent || "").trim() === "無可選擇的票種");
+  const empty = findEmpty();
+  if (!empty) return { opened: false };
+  const key = Object.keys(empty).find((name) => name.startsWith("__reactFiber"));
+  let fiber = key ? empty[key] : null;
+  while (fiber && !Array.isArray((fiber.memoizedProps || {}).ticketTypes)) fiber = fiber.return;
+  if (!fiber) return { opened: false };
+  const bundle = fiber.memoizedProps.ticketTypes.some((type) => type && type.isPackageTicket
+    && !type.isVoucherTicket && !type.isBankTicket && !type.isCoBrandTicket);
+  if (!bundle) return { opened: false };
+  let hook = fiber.memoizedState;
+  while (hook && !(hook.memoizedState === "ticket" && hook.queue && typeof hook.queue.dispatch === "function")) {
+    hook = hook.next;
+  }
+  if (!hook) return { opened: false };
+  hook.queue.dispatch("package");
+  for (let i = 0; i < 25 && findEmpty(); i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  return { opened: !findEmpty() };
+})()
+"""
+
+
 # Some bundles open a meal chooser instead of counting up. Accept it only when the
 # site already lets us (nothing left to choose); a real choice is the user's.
 ANSWER_MEAL_CHOOSER_JS = """
@@ -2697,6 +2726,11 @@ class ShowtimesTakeoverFlow:
             fallback_position = int(getattr(self.config.showtimes, "ticket_fallback_index", 0) or 0)
         except (TypeError, ValueError):
             fallback_position = 0
+        if not rows:
+            hidden = await self.cdp.evaluate(OPEN_HIDDEN_BUNDLE_TAB_JS)
+            if isinstance(hidden, dict) and hidden.get("opened"):
+                self._report(f"網站沒有顯示票種，已切到「{TICKET_TAB_BUNDLE}」。")
+                rows = list(await self.cdp.evaluate(READ_TICKET_ROWS_JS) or [])
         rows = await self._rows_from_the_right_tab(rows, ticket_type, fallback_position)
         if not rows:
             return False

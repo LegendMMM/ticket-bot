@@ -75,11 +75,13 @@ def test_no_meal_chooser_means_no_click():
 class TicketPage:
     """Fake page: products per tab, and bundles whose "+" opens a meal chooser."""
 
-    def __init__(self, tabs, needs_meal=()):
+    def __init__(self, tabs, needs_meal=(), hidden_bundle=None):
         self.tabs = tabs
         self.active = next(iter(tabs))
         self.needs_meal = set(needs_meal)
-        self.quantity = {name: 0 for names in tabs.values() for name in names}
+        self.hidden_bundle = hidden_bundle
+        self.hidden_checks = 0
+        self.quantity = {name: 0 for names in [*tabs.values(), hidden_bundle or []] for name in names}
         self.chooser = False
         self.opened = []
 
@@ -90,6 +92,13 @@ class TicketPage:
         if expr == flow.READ_TICKET_ROWS_JS:
             return [{"rowId": str(i), "identity": name, "quantity": self.quantity[name]}
                     for i, name in enumerate(names)]
+        if expr == flow.OPEN_HIDDEN_BUNDLE_TAB_JS:
+            self.hidden_checks += 1
+            if self.hidden_bundle:
+                self.tabs, self.hidden_bundle = {BUNDLE: self.hidden_bundle}, None
+                self.active = BUNDLE
+                return {"opened": True}
+            return {"opened": False}
         if expr == flow.ANSWER_MEAL_CHOOSER_JS:
             was_open, self.chooser = self.chooser, False
             return {"open": was_open, "accepted": False}
@@ -176,3 +185,37 @@ async def test_only_meal_bundles_left_asks_the_user_once(monkeypatch):
     assert await _choose(bot) is False
     assert len(warnings) == 1 and "餐點" in warnings[0]
     assert not any(page.quantity.values())
+
+
+EMPTY_PAGE = """
+const message=node('無可選擇的票種'); message.textContent='無可選擇的票種';
+let shown=__SHOWN__; const sent=[];
+const tab={memoizedState:'ticket',next:null,queue:{dispatch:(value)=>{sent.push(value);clicks.push(value);shown=false;}}};
+message['__reactFiber$x']={memoizedProps:{},return:{memoizedProps:{ticketTypes:__TYPES__},
+  memoizedState:{memoizedState:{},queue:null,next:tab},return:null}};
+const before=document.querySelectorAll;
+document.querySelectorAll=(selector)=>selector==='p'?(shown?[message]:[]):before.call(document,selector);
+setTimeout=(done)=>done();
+"""
+
+
+@pytest.mark.parametrize("shown,types,opened", [
+    (True, [{"isPackageTicket": True}], True),
+    (True, [], False),                                                  # really nothing on sale
+    (True, [{"isPackageTicket": True, "isBankTicket": True}], False),   # not under 電影套票
+    (False, [{"isPackageTicket": True}], False),                        # the page is fine
+])
+def test_hidden_bundle_tab_is_opened_only_when_the_page_is_stuck(shown, types, opened):
+    setup = EMPTY_PAGE.replace("__SHOWN__", json.dumps(shown)).replace("__TYPES__", json.dumps(types))
+    result = run_dom(TICKET_PAGE + setup, flow.OPEN_HIDDEN_BUNDLE_TAB_JS)
+    assert result["results"] == [{"opened": opened}]
+    assert result["clicks"] == (["package"] if opened else [])
+
+
+@pytest.mark.asyncio
+async def test_bundle_only_showtime_with_no_tab_bar_is_chosen(monkeypatch):
+    page = TicketPage({GENERAL: []}, hidden_bundle=["新年連映場套票"])
+    bot = _bot(monkeypatch, page)
+    assert await _choose(bot) is True
+    assert page.quantity["新年連映場套票"] == 2
+    assert page.hidden_checks == 1
